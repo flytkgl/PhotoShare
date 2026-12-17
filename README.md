@@ -2,9 +2,21 @@
 
 用 Android 手机上的照片文件夹创建相册。同一局域网内的访客可以用链接或二维码打开网页，查看缩略图和大图，下载单张原图，或者多选后打包下载 ZIP。
 
+[下载 Android APK](https://github.com/flytkgl/PhotoShare/releases/latest)
+
+## 界面预览
+
+| Android 相册工作台 | 分享二维码 |
+| --- | --- |
+| <img src="docs/screenshots/android-album.png" alt="Android 相册工作台的选片页" width="260"> | <img src="docs/screenshots/android-share.png" alt="分享二维码和链接" width="260"> |
+| **访客网页相册** | **网页大图预览** |
+| <img src="docs/screenshots/web-gallery.png" alt="访客网页的照片缩略图列表" width="260"> | <img src="docs/screenshots/web-preview.png" alt="访客网页的大图预览和下载操作" width="260"> |
+
+截图中的二维码用于演示。示例照片来自 NASA 的公开影像。 [地球相册](https://nssdc.gsfc.nasa.gov/photo_gallery/photogallery-earth.html) · [地球与月球相册](https://nssdc.gsfc.nasa.gov/photo_gallery/photogallery-earthmoon.html) · [月球相册](https://science.nasa.gov/moon/image-galleries/)
+
 ## 安装和使用
 
-1. 先按下文的「构建」生成 APK，再安装到 Android 8.0 或更新的设备。
+1. 下载 APK 或按下文的「构建」自行生成，再安装到 Android 8.0 或更新的设备。
 2. 点「新建相册」，选择已有文件夹，或选择存放位置并新建与相册同名的文件夹。保存前可设置网页访问密码。
 3. 点相册进入工作台，点「分享」再点「开始分享」。二维码和链接会在分享就绪时自动打开。让访客连接同一 Wi-Fi，扫描二维码或打开链接。有密码的相册需要在网页中输入密码。
 4. 在网页点缩略图打开大图，滑到照片列表底部附近会自动加载下一批。点缩略图右上角的「＋」或大图里的「加入清单」即可选照片。打开「下载清单」可查看大图、移除照片、加入全部或打包下载。刷新同一个浏览器标签页会保留清单。

@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#171a18">
+  <meta name="robots" content="noindex, nofollow">
+  <title>近享相册</title>
+  <link rel="stylesheet" href="gallery.css">
+  <script src="gallery.js" type="module"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell brand"><span class="album-icon" aria-hidden="true"><i></i></span><span>近享相册</span></div>
+  </header>
+  <main class="shell">
+    <section id="loading" class="notice" role="status">正在打开相册…</section>
+    <section id="unavailable" class="notice" hidden>
+      <h1>相册暂时无法打开</h1>
+      <p>请确认分享手机还在同一局域网内，并已开启分享。</p>
+      <button id="retry" class="button" type="button">重试</button>
+    </section>
+    <section id="unlock-panel" class="unlock" hidden>
+      <span class="lock-icon" aria-hidden="true"></span>
+      <h1>此相册需要密码</h1>
+      <p>请输入分享者提供的访问密码。</p>
+      <form id="unlock-form" method="post" action="unlock">
+        <label for="password">访问密码</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" maxlength="80" required>
+        <p id="unlock-error" role="alert" class="error" hidden></p>
+        <button id="unlock-submit" type="submit" class="button primary">打开相册</button>
+      </form>
+    </section>
+    <section id="album" hidden>
+      <div class="album-intro">
+        <div>
+          <h1 id="album-title" tabindex="-1"></h1>
+          <p id="album-count" class="album-count"></p>
+        </div>
+        <button id="open-cart" class="button" type="button" aria-haspopup="dialog">
+          下载清单 <span id="cart-badge" class="count-badge" hidden></span>
+        </button>
+      </div>
+      <p id="empty" class="notice" hidden>这个文件夹里没有照片。</p>
+      <div id="photos"></div>
+      <div id="photos-end" aria-hidden="true" hidden></div>
+    </section>
+  </main>
+
+  <div id="cart-dock" class="cart-dock" hidden>
+    <div class="shell dock-inner">
+      <button type="button" class="button" id="dock-cart" aria-haspopup="dialog">
+        查看清单 <span id="dock-count" class="count-badge"></span>
+      </button>
+      <button type="button" class="button primary" id="dock-download">打包下载</button>
+    </div>
+  </div>
+  <p class="sr-only" role="status" id="cart-status"></p>
+  <p id="toast" class="toast" role="status" hidden></p>
+  <form id="download-form" action="download" method="post" target="zip-download" hidden>
+    <input name="all" value="0">
+    <input name="photoIds">
+    <input name="revision">
+  </form>
+  <iframe name="zip-download" id="zip-download" title="下载状态" hidden></iframe>
+
+  <dialog id="cart" aria-labelledby="cart-title">
+    <header class="cart-top">
+      <div>
+        <h2 id="cart-title">下载清单</h2>
+        <p id="cart-count" aria-live="polite"></p>
+      </div>
+      <button class="icon-button" id="close-cart" type="button" aria-label="关闭清单" autofocus>×</button>
+    </header>
+    <div class="cart-body" id="cart-body">
+      <p id="cart-empty" class="notice">清单为空。点缩略图右上角的「＋」，或在大图里加入照片。</p>
+      <ul id="cart-items" class="cart-items"></ul>
+      <button id="cart-more" class="button more" type="button" hidden>查看更多已选照片</button>
+    </div>
+    <footer class="cart-footer">
+      <p id="cart-notice" class="cart-notice" role="status" hidden></p>
+      <div class="cart-tools">
+        <button type="button" class="button plain" id="cart-all">加入全部</button>
+        <button type="button" class="button plain secondary" id="cart-clear">清空</button>
+        <button type="button" class="button primary" id="cart-download">打包下载</button>
+      </div>
+    </footer>
+  </dialog>
+
+  <dialog id="viewer" aria-labelledby="photo-name">
+    <div class="viewer-top">
+      <h2 id="photo-name" class="viewer-title"></h2>
+      <div class="viewer-nav" role="group" aria-label="切换照片">
+        <button class="icon-button nav-step" id="previous" type="button" aria-label="上一张">‹</button>
+        <p class="viewer-position" id="photo-position"></p>
+        <button class="icon-button nav-step" id="next" type="button" aria-label="下一张">›</button>
+      </div>
+      <button class="icon-button close" id="close-viewer" type="button" aria-label="关闭预览" autofocus>×</button>
+    </div>
+    <div class="stage" id="stage">
+      <img id="large-photo" alt="" draggable="false" hidden>
+      <p id="photo-error" class="notice" hidden>这张照片无法预览，可以下载原图。</p>
+    </div>
+    <div class="viewer-actions">
+      <button type="button" class="button plain zoom-toggle" id="viewer-zoom" title="以 100% 显示预览图" disabled>100%</button>
+      <button type="button" class="button" id="select-current">加入清单</button>
+      <a id="original" class="button primary" download>下载原图</a>
+    </div>
+  </dialog>
+</body>
+</html>

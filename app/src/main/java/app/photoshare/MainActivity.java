@@ -27,12 +27,15 @@ import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListPopupWindow;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
@@ -56,7 +59,7 @@ public final class MainActivity extends Activity {
     static final int LINE = 0xff3a433b;
     static final int TEXT = 0xfff5f2e9;
     static final int MUTED = 0xffbac3b8;
-    private static final int ACCENT = 0xfff3cb99;
+    static final int ACCENT = 0xfff3cb99;
     private static final int INK = 0xff262018;
     static final int GREEN = 0xffb8d9af;
     static final int ERROR = 0xffffad9f;
@@ -118,7 +121,8 @@ public final class MainActivity extends Activity {
         scroll.setClipToPadding(false);
         scroll.setVerticalScrollBarEnabled(false);
         content = column();
-        content.setPadding(dp(22), dp(24), dp(22), dp(28));
+        int inset = screenGutterDp();
+        content.setPadding(dp(inset), dp(8), dp(inset), dp(18));
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
         scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> scheduleReviewViewport());
         content.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom)
@@ -217,30 +221,21 @@ public final class MainActivity extends Activity {
         LinearLayout brand = row();
         ImageView mark = new ImageView(this);
         mark.setImageResource(R.drawable.ic_album);
-        brand.addView(mark, new LinearLayout.LayoutParams(dp(42), dp(42)));
-        TextView title = text("近享相册", 25, TEXT, true);
+        brand.addView(mark, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        TextView title = text("近享相册", 22, TEXT, true);
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
-        LinearLayout.LayoutParams titleSpacing = new LinearLayout.LayoutParams(-2, -2);
-        titleSpacing.leftMargin = dp(12);
-        brand.addView(title, titleSpacing);
+        brand.addView(title, weighted(8));
+        brand.addView(compactButton("＋ 新建相册", true, v -> chooseFolder(null)));
         content.addView(brand);
-        add(content, text("把手机里的照片分享给同一局域网的朋友。", 14, MUTED, false), 12);
 
         var albums = store.all();
-        LinearLayout heading = row();
-        TextView headingText = text("我的相册", 19, TEXT, true);
-        if (Build.VERSION.SDK_INT >= 28) headingText.setAccessibilityHeading(true);
-        heading.addView(headingText, new LinearLayout.LayoutParams(0, -2, 1));
-        heading.addView(button("＋ 新建相册", true, v -> chooseFolder(null)), new LinearLayout.LayoutParams(-2, -2));
-        add(content, heading, 27);
-
         if (albums.isEmpty()) {
             LinearLayout empty = card();
             add(empty, text("还没有相册", 19, TEXT, true), 0);
             add(empty, text("选择一个照片文件夹。相册会读取其中的照片，并保留原文件。", 14, MUTED, false), 9);
             add(content, empty, 12);
         }
-        for (AlbumStore.Album album : albums) add(content, albumCard(album), 12);
+        for (AlbumStore.Album album : albums) add(content, albumCard(album), 7);
         scroll.post(() -> scroll.scrollTo(0, priorScroll));
     }
 
@@ -251,39 +246,39 @@ public final class MainActivity extends Activity {
 
     private View shareCard(String albumId, ShareService.State share) {
         LinearLayout card = card();
-        add(card, text("● 正在分享", 13, GREEN, true), 0);
-        add(card, text(share.name(), 23, TEXT, true), 5);
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        add(card, text(share.name(), 20, TEXT, true), 0);
         AlbumStore.Album album = store.find(albumId);
-        String count = share.count() + " 张照片";
-        add(card, text(album != null && album.locked() ? count + "  ·  需要密码" : count, 13, MUTED, false), 6);
+        String count = "正在分享 · " + share.count() + " 张照片";
+        add(card, text(album != null && album.locked() ? count + " · 需要密码" : count, 12, MUTED, false), 3);
         Bitmap qr = createQr(share.url());
         if (qr != null) {
-            card.addView(qrView(qr, 154), centered(154, 16));
+            int size = getResources().getConfiguration().screenHeightDp < 580 ? 132 : 154;
+            card.addView(qrView(qr, size), centered(size, 9));
             shareCaption = text("同一局域网内扫码查看", 13, MUTED, false);
             shareCaption.setGravity(Gravity.CENTER);
-            add(card, shareCaption, 8);
+            add(card, shareCaption, 5);
         }
         TextView link = text(share.url(), 12, MUTED, false);
         link.setTypeface(Typeface.MONOSPACE);
         link.setTextIsSelectable(true);
-        link.setPadding(dp(10), dp(9), dp(10), dp(9));
+        link.setPadding(dp(8), dp(6), dp(8), dp(6));
         link.setBackground(shape(BG, LINE, 9));
-        add(card, link, 14);
+        add(card, link, 8);
         LinearLayout actions = row();
-        actions.addView(button("复制链接", false, v -> copy("相册链接", share.url())), weighted(0));
-        actions.addView(button("分享链接", true, v -> send(share)), weighted(8));
-        add(card, actions, 10);
+        actions.addView(compactButton("复制链接", false, v -> copy("相册链接", share.url())), weighted(0));
+        actions.addView(compactButton("分享链接", true, v -> send(share)), weighted(6));
+        add(card, actions, 6);
 
         shareScreenSwitch = new Switch(this);
         shareScreenSwitch.setText("分享时保持屏幕常亮");
         shareScreenSwitch.setTextSize(14);
         shareScreenSwitch.setTextColor(TEXT);
-        shareScreenSwitch.setMinHeight(dp(48));
+        shareScreenSwitch.setMinHeight(dp(44));
         shareScreenSwitch.setChecked(ShareService.keepScreenOn());
         shareScreenSwitch.setOnCheckedChangeListener((view, checked) -> ShareService.setKeepScreenOn(checked));
-        add(card, shareScreenSwitch, 8);
+        add(card, shareScreenSwitch, 3);
         addPowerHelp(card);
-        add(card, button("停止分享", false, v -> ShareService.stop(this, albumId)), 8);
         return card;
     }
 
@@ -331,25 +326,58 @@ public final class MainActivity extends Activity {
     private View albumCard(AlbumStore.Album album) {
         ShareService.State share = ShareService.state(album.id());
         LinearLayout card = card();
-        TextView name = text(album.name(), 20, TEXT, true);
-        name.setMaxLines(2);
+        card.setPadding(dp(11), dp(6), dp(6), dp(6));
+        LinearLayout line = row();
+        LinearLayout info = column();
+        info.setGravity(Gravity.CENTER_VERTICAL);
+        info.setMinimumHeight(dp(48));
+        TextView name = text(album.name(), 18, TEXT, true);
+        name.setSingleLine();
         name.setEllipsize(TextUtils.TruncateAt.END);
-        name.setFocusable(true);
-        name.setOnClickListener(v -> openAlbum(album.id()));
-        card.setOnClickListener(v -> openAlbum(album.id()));
-        add(card, name, 0);
-        add(card, text(album.locked() ? "需密码访问" : "凭链接访问", 13, MUTED, false), 5);
-        if (share.error() != null) add(card, text(share.error(), 13, ERROR, false), 6);
-        LinearLayout actions = row();
-        TextView edit = button("编辑", false, v -> showEditor(album, album.folder(), null));
-        actions.addView(edit, new LinearLayout.LayoutParams(-2, -2));
-        actions.addView(button("打开工作台", true, v -> openAlbum(album.id())), weighted(8));
-        add(card, actions, 13);
-        if (share.active()) {
-            if (share.starting()) add(card, text("正在准备分享…", 13, GREEN, true), 10);
-            else add(card, button("分享中 · 查看二维码", false, v -> sharing(album)), 8);
-        }
+        add(info, name, 0);
+        String access = album.locked() ? "需密码访问" : "凭链接访问";
+        String state = share.starting() ? "正在准备分享" : share.active() ? "分享中" : "";
+        add(info, text(state.isEmpty() ? access : state + " · " + access, 12,
+                share.active() ? GREEN : MUTED, false), 3);
+        info.setFocusable(true);
+        info.setOnClickListener(v -> openAlbum(album.id()));
+        line.addView(info, weighted(0));
+        String secondary = share.active() && !share.starting() ? "查看分享二维码" : null;
+        TextView more = compactButton("⋯", false, v ->
+                showAlbumMenu(v, () -> editAlbum(album), secondary, () -> sharing(album)));
+        more.setTextSize(21);
+        more.setContentDescription(album.name() + "的相册选项");
+        line.addView(more, new LinearLayout.LayoutParams(dp(44), -2));
+        add(card, line, 0);
+        if (share.error() != null) add(card, text(share.error(), 12, ERROR, false), 4);
         return card;
+    }
+
+    void showAlbumMenu(View anchor, Runnable edit, String secondaryLabel, Runnable secondary) {
+        String[] labels = secondaryLabel == null
+                ? new String[]{"编辑相册"} : new String[]{"编辑相册", secondaryLabel};
+        ListPopupWindow popup = new ListPopupWindow(this);
+        popup.setAnchorView(anchor);
+        popup.setDropDownGravity(Gravity.END);
+        popup.setModal(true);
+        popup.setWidth(Math.min(dp(184), getResources().getDisplayMetrics().widthPixels - dp(24)));
+        popup.setBackgroundDrawable(shape(SURFACE, LINE, 10));
+        popup.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, labels) {
+            @Override public View getView(int position, View recycled, ViewGroup parent) {
+                TextView item = recycled == null ? text("", 15, TEXT, false) : (TextView) recycled;
+                item.setText(getItem(position));
+                item.setMinHeight(dp(48));
+                item.setGravity(Gravity.CENTER_VERTICAL);
+                item.setPadding(dp(14), dp(4), dp(14), dp(4));
+                return item;
+            }
+        });
+        popup.setOnItemClickListener((list, row, position, id) -> {
+            popup.dismiss();
+            if (position == 0) edit.run();
+            else secondary.run();
+        });
+        popup.show();
     }
 
     private void startShare(AlbumStore.Album album) {
@@ -400,7 +428,9 @@ public final class MainActivity extends Activity {
         pendingShareAlbum = null;
         ScrollView holder = new ScrollView(this);
         holder.addView(shareCard(albumId, share));
-        AlertDialog dialog = new AlertDialog.Builder(this).setView(holder).setPositiveButton("关闭", null).create();
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(holder)
+                .setNeutralButton("停止分享", (view, which) -> ShareService.stop(this, albumId))
+                .setPositiveButton("关闭", null).create();
         shareDialog = dialog;
         shareDialogAlbum = albumId;
         shareDialogUrl = share.url();
@@ -716,6 +746,17 @@ public final class MainActivity extends Activity {
             }
         });
         return button;
+    }
+
+    TextView compactButton(String label, boolean primary, View.OnClickListener action) {
+        TextView button = button(label, primary, action);
+        button.setMinHeight(dp(44));
+        button.setPadding(dp(8), dp(3), dp(8), dp(3));
+        return button;
+    }
+
+    int screenGutterDp() {
+        return getResources().getConfiguration().screenWidthDp < 600 ? 12 : 20;
     }
 
     LinearLayout card() {

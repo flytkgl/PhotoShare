@@ -241,7 +241,8 @@ public final class ShareService extends Service {
                 }
                 if (closed) return;
                 candidate = new ShareServer(bindAddress.getHostAddress(), album.name(), album.password(),
-                        photos, getAssets()::open, delivered -> recordDelivery(album.id(), delivered));
+                        photos, getAssets()::open, delivered -> recordDelivery(album.id(), delivered),
+                        RatingStore.get(ShareService.this).forAlbum(album.id()));
                 candidate.start(10_000);
                 ShareServer opened = candidate;
                 main.post(() -> {

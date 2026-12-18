@@ -10,7 +10,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 final class AlbumSignals {
-    record Change(Uri folder, String deliveredAlbum) {}
+    record Change(Uri folder, String deliveredAlbum, String ratedAlbum) {}
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Set<Consumer<Change>> listeners = new HashSet<>();
@@ -21,9 +21,11 @@ final class AlbumSignals {
 
     static void unobserve(Consumer<Change> listener) { listeners.remove(listener); }
 
-    static void folderChanged(Uri folder) { emit(new Change(AlbumMedia.folderIdentity(folder), null)); }
+    static void folderChanged(Uri folder) { emit(new Change(AlbumMedia.folderIdentity(folder), null, null)); }
 
-    static void delivered(String album) { emit(new Change(null, album)); }
+    static void delivered(String album) { emit(new Change(null, album, null)); }
+
+    static void rated(String album) { emit(new Change(null, null, album)); }
 
     private static void emit(Change change) {
         MAIN.post(() -> {

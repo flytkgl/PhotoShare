@@ -5,6 +5,7 @@ import static app.photoshare.MainActivity.*;
 import android.app.AlertDialog;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.drawable.InsetDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -43,6 +44,8 @@ final class AlbumWorkbench {
     private record ThumbKey(String photo, long date, long bytes) {}
     private static final int PHOTO_PAGE = 36;
     private static final int DELIVERY_PAGE = 50;
+    private static final String[] RATING_FILTERS = {"全部星级", "未评级", "1 星", "2 星", "3 星", "4 星", "5 星"};
+    private static final PhotoRatings.Snapshot NO_RATINGS = new PhotoRatings.Snapshot(-1, Collections.emptyMap());
 
     private final MainActivity activity;
     private final AlbumStore store;
@@ -58,12 +61,15 @@ final class AlbumWorkbench {
     private List<DeliveryStore.Item> delivery = Collections.emptyList();
     private boolean deliveryError;
     private int photoLimit = PHOTO_PAGE;
+    private int ratingFilter = -1;
+    private PhotoRatings.Snapshot ratings = NO_RATINGS;
     private int deliveryLimit = DELIVERY_PAGE;
     private int loadGeneration;
     private volatile int renderGeneration;
     private boolean listening;
     private boolean cameraRequested;
     private AlertDialog photoDialog;
+    private Runnable updatePreviewRating;
     private ReviewGrid reviewGrid;
 
     private final Runnable cameraChanged = this::cameraUpdated;
@@ -76,6 +82,7 @@ final class AlbumWorkbench {
             id = saved.getString("workspaceAlbum");
             tab = Tab.valueOf(saved.getString("workspaceTab", Tab.SHOOT.name()));
             photoLimit = saved.getInt("workspacePhotoLimit", PHOTO_PAGE);
+            ratingFilter = saved.getInt("workspaceRatingFilter", -1);
         }
     }
 
@@ -85,6 +92,7 @@ final class AlbumWorkbench {
         bundle.putString("workspaceAlbum", id);
         bundle.putString("workspaceTab", tab.name());
         bundle.putInt("workspacePhotoLimit", photoLimit);
+        bundle.putInt("workspaceRatingFilter", ratingFilter);
     }
 
     void start() {
@@ -115,6 +123,8 @@ final class AlbumWorkbench {
         delivery = Collections.emptyList();
         deliveryError = false;
         photoLimit = PHOTO_PAGE;
+        ratingFilter = -1;
+        ratings = NO_RATINGS;
         deliveryLimit = DELIVERY_PAGE;
         loadGeneration++;
         renderGeneration++;
@@ -124,6 +134,7 @@ final class AlbumWorkbench {
     private void filesChanged(AlbumSignals.Change change) {
         AlbumStore.Album album = store.find(id);
         if (album == null) return;
+        if (id.equals(change.ratedAlbum())) work.execute(() -> loadRatings(album.id()));
         if (id.equals(change.deliveredAlbum()) || AlbumMedia.folderIdentity(album.folder()).equals(change.folder())) refresh();
     }
 
@@ -157,13 +168,50 @@ final class AlbumWorkbench {
             FolderState newFolder = details;
             List<DeliveryStore.Item> newHistory = history;
             boolean error = failed;
+            PhotoRatings.Snapshot newRatings = readRatings(album.id());
             activity.runOnUiThread(() -> {
                 if (!listening || request != loadGeneration || activity.isDestroyed()) return;
                 folder = newFolder;
                 delivery = newHistory;
                 deliveryError = error;
+                if (newRatings != null && newRatings.revision() >= ratings.revision()) ratings = newRatings;
+                if (updatePreviewRating != null) updatePreviewRating.run();
                 activity.render();
             });
+        });
+    }
+
+    private PhotoRatings.Snapshot readRatings(String album) {
+        try { return RatingStore.get(activity).forAlbum(album).snapshot(); }
+        catch (RuntimeException unavailable) { return null; }
+    }
+
+    private void loadRatings(String album) {
+        PhotoRatings.Snapshot updated = readRatings(album);
+        if (updated == null) return;
+        activity.runOnUiThread(() -> {
+            if (!listening || activity.isDestroyed() || !album.equals(id)
+                    || updated.revision() <= ratings.revision()) return;
+            ratings = updated;
+            if (updatePreviewRating != null) updatePreviewRating.run();
+            if (tab != Tab.REVIEW || folder == null || folder.photos().isEmpty()) return;
+            if (reviewGrid == null || (ratingFilter >= 0 && !filteredPhotos().equals(reviewGrid.photos))) {
+                activity.render();
+            } else {
+                reviewGrid.updateRatings();
+            }
+        });
+    }
+
+    private void setRating(AlbumStore.Album album, Photo photo, int stars) {
+        work.execute(() -> {
+            try {
+                RatingStore.get(activity).forAlbum(album.id()).set(photo, stars);
+            } catch (RuntimeException unavailable) {
+                activity.runOnUiThread(() -> {
+                    if (!activity.isDestroyed()) activity.toast("暂时无法保存星级，请重试。");
+                });
+            }
         });
     }
 
@@ -176,22 +224,32 @@ final class AlbumWorkbench {
         ShareService.State share = ShareService.state(album.id());
 
         LinearLayout toolbar = activity.row();
-        toolbar.addView(activity.button("‹ 相册", false, v -> activity.openAlbum(null)));
-        toolbar.addView(new View(activity), new LinearLayout.LayoutParams(0, 1, 1));
-        toolbar.addView(activity.button("编辑", false, v -> activity.editAlbum(album)));
-        TextView shareButton = activity.button(share.active() ? "分享中" : "分享", true,
+        TextView back = activity.compactButton("‹", false, v -> activity.openAlbum(null));
+        back.setTextSize(23);
+        back.setContentDescription("返回相册");
+        toolbar.addView(back, new LinearLayout.LayoutParams(activity.dp(44), -2));
+        int width = activity.getResources().getConfiguration().screenWidthDp;
+        TextView name = activity.text(album.name(), width < 360 ? 19 : 21, TEXT, true);
+        name.setSingleLine();
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        if (Build.VERSION.SDK_INT >= 28) name.setAccessibilityHeading(true);
+        toolbar.addView(name, activity.weighted(7));
+        TextView shareButton = activity.compactButton(share.active() ? "分享中" : "分享", true,
                 v -> activity.sharing(album));
         LinearLayout.LayoutParams spaced = new LinearLayout.LayoutParams(-2, -2);
-        spaced.leftMargin = activity.dp(8);
+        spaced.leftMargin = activity.dp(5);
         toolbar.addView(shareButton, spaced);
+        TextView more = activity.compactButton("⋯", false, v -> activity.showAlbumMenu(v,
+                () -> activity.editAlbum(album), tab == Tab.REVIEW ? "刷新照片" : null, this::refresh));
+        more.setTextSize(21);
+        more.setContentDescription("相册选项");
+        LinearLayout.LayoutParams morePosition = new LinearLayout.LayoutParams(activity.dp(44), -2);
+        morePosition.leftMargin = activity.dp(4);
+        toolbar.addView(more, morePosition);
         activity.add(screen, toolbar, 0);
 
-        TextView name = activity.text(album.name(), 29, TEXT, true);
-        if (Build.VERSION.SDK_INT >= 28) name.setAccessibilityHeading(true);
-        activity.add(screen, name, 18);
-        if (folder != null) activity.add(screen, activity.text("文件夹  ·  " + folder.name(), 14, MUTED, false), 5);
         if (share.error() != null) {
-            activity.add(screen, activity.text(share.error(), 14, ERROR, false), 10);
+            activity.add(screen, activity.text(share.error(), 13, ERROR, false), 5);
         }
 
         LinearLayout tabs = activity.row();
@@ -199,7 +257,7 @@ final class AlbumWorkbench {
                 ? Integer.toString(camera.received()) : null);
         addTab(tabs, Tab.REVIEW, "选片", folder == null ? null : Integer.toString(folder.photos().size()));
         addTab(tabs, Tab.DELIVERED, "已交付", folder == null ? null : Integer.toString(delivery.size()));
-        activity.add(screen, tabs, 20);
+        activity.add(screen, tabs, 7);
         switch (tab) {
             case SHOOT -> showCamera(screen, album, camera);
             case REVIEW -> showPhotos(screen, album, generation);
@@ -219,13 +277,13 @@ final class AlbumWorkbench {
 
     private void addTab(LinearLayout group, Tab value, String label, String count) {
         String title = count == null ? label : label + " " + count;
-        TextView button = activity.button(title, value == tab, v -> {
+        TextView button = activity.compactButton(title, value == tab, v -> {
             tab = value;
             activity.renderFromTop();
         });
         button.setPadding(activity.dp(5), 0, activity.dp(5), 0);
         button.setSelected(value == tab);
-        group.addView(button, activity.weighted(group.getChildCount() == 0 ? 0 : 6));
+        group.addView(button, activity.weighted(group.getChildCount() == 0 ? 0 : 4));
     }
 
     private void showCamera(LinearLayout screen, AlbumStore.Album album, CameraService.State camera) {
@@ -235,6 +293,7 @@ final class AlbumWorkbench {
         boolean pending = album.id().equals(camera.pendingAlbum());
         LinearLayout panel = activity.card();
         activity.add(panel, activity.text("相机 FTP", 21, TEXT, true), 0);
+        if (folder != null && folder.error() == null) addSetting(panel, "收图文件夹", folder.name());
         if (profile == null) {
             activity.add(panel, activity.text("添加相机后，所有相册共用这套 FTP 参数。启动 FTP 的相册会接收照片。",
                     14, MUTED, false), 8);
@@ -370,21 +429,45 @@ final class AlbumWorkbench {
     }
 
     private void showPhotos(LinearLayout screen, AlbumStore.Album album, int generation) {
-        LinearLayout heading = activity.row();
-        TextView label = activity.text("文件夹照片", 19, TEXT, true);
-        heading.addView(label, activity.weighted(0));
-        heading.addView(activity.button("刷新", false, v -> refresh()));
-        activity.add(screen, heading, 14);
         if (folder == null || folder.error() != null || folder.photos().isEmpty()) {
             message(screen, folder == null ? "正在读取照片…" : folder.error() != null ? folder.error() : "文件夹里还没有照片。");
             return;
         }
-        reviewGrid = new ReviewGrid(album, folder.photos(), generation);
-        activity.add(screen, reviewGrid.view, 0);
+        TextView filter = activity.compactButton(RATING_FILTERS[ratingFilter + 1] + "  ▾", false, v ->
+                new AlertDialog.Builder(activity).setTitle("按星级筛选")
+                        .setSingleChoiceItems(RATING_FILTERS, ratingFilter + 1, (dialog, which) -> {
+                            dialog.dismiss();
+                            if (ratingFilter == which - 1) return;
+                            ratingFilter = which - 1;
+                            photoLimit = PHOTO_PAGE;
+                            activity.renderFromTop();
+                        }).setNegativeButton("关闭", null).show());
+        filter.setContentDescription("按星级筛选，当前" + RATING_FILTERS[ratingFilter + 1]);
+        LinearLayout filters = activity.row();
+        filters.addView(filter);
+        List<Photo> filtered = filteredPhotos();
+        if (ratingFilter >= 0) {
+            TextView count = activity.text(filtered.size() + " 张照片", 13, MUTED, false);
+            filters.addView(count, activity.weighted(10));
+        }
+        activity.add(screen, filters, 4);
+        if (filtered.isEmpty()) {
+            message(screen, "这个星级下还没有照片。");
+            return;
+        }
+        reviewGrid = new ReviewGrid(album, filtered, generation);
+        activity.add(screen, reviewGrid.view, 3);
         reviewGrid.appendThrough(photoLimit);
     }
 
-    private record ReviewTile(Photo photo, View view, ImageView image) {}
+    private List<Photo> filteredPhotos() {
+        if (ratingFilter < 0) return folder.photos();
+        List<Photo> matches = new ArrayList<>();
+        for (Photo photo : folder.photos()) if (ratings.stars(photo) == ratingFilter) matches.add(photo);
+        return matches;
+    }
+
+    private record ReviewTile(Photo photo, View view, ImageView image, TextView rating) {}
 
     private final class ReviewGrid {
         private final LinearLayout view = activity.column();
@@ -404,10 +487,16 @@ final class AlbumWorkbench {
             this.generation = generation;
             int width = activity.getResources().getConfiguration().screenWidthDp;
             columns = width >= 640 ? 5 : 3;
-            tileHeight = Math.min(148, (width - 60) / columns);
+            tileHeight = Math.min(148, (width - 2 * activity.screenGutterDp() - (columns - 1) * 4) / columns);
         }
 
         boolean hasMore() { return rendered < photos.size(); }
+
+        void updateRatings() {
+            for (List<ReviewTile> row : rows) {
+                for (ReviewTile tile : row) updateRatingBadge(tile.rating(), tile.photo());
+            }
+        }
 
         void appendThrough(int count) {
             // Keep non-final batches aligned to whole rows, including on tablets.
@@ -417,7 +506,7 @@ final class AlbumWorkbench {
                 row.setGravity(Gravity.TOP);
                 List<ReviewTile> tiles = new ArrayList<>(columns);
                 for (int slot = 0; slot < columns; slot++) {
-                    LinearLayout.LayoutParams position = activity.weighted(slot == 0 ? 0 : 6);
+                    LinearLayout.LayoutParams position = activity.weighted(slot == 0 ? 0 : 4);
                     if (rendered < limit) {
                         ReviewTile tile = photoTile(album, photos.get(rendered++), tileHeight);
                         tiles.add(tile);
@@ -428,7 +517,7 @@ final class AlbumWorkbench {
                     }
                 }
                 rows.add(tiles);
-                activity.add(view, row, 8);
+                activity.add(view, row, rows.size() == 1 ? 0 : 4);
             }
             photoLimit = Math.max(photoLimit, rendered);
         }
@@ -467,15 +556,41 @@ final class AlbumWorkbench {
     private ReviewTile photoTile(AlbumStore.Album album, Photo photo, int height) {
         LinearLayout tile = activity.column();
         ImageView image = thumbnailImage();
-        tile.addView(thumbnailFrame(image), new LinearLayout.LayoutParams(-1, activity.dp(height)));
-        TextView caption = activity.text(photo.name(), 12, MUTED, false);
+        FrameLayout cover = thumbnailFrame(image);
+        TextView rating = activity.compactButton("", false, v -> chooseRating(album, photo));
+        rating.setTextSize(12);
+        rating.setBackground(new InsetDrawable(rating.getBackground(), activity.dp(4), activity.dp(8),
+                activity.dp(4), activity.dp(8)));
+        rating.setPadding(0, 0, 0, 0);
+        FrameLayout.LayoutParams badge = new FrameLayout.LayoutParams(activity.dp(44), activity.dp(44),
+                Gravity.BOTTOM | Gravity.END);
+        cover.addView(rating, badge);
+        updateRatingBadge(rating, photo);
+        tile.addView(cover, new LinearLayout.LayoutParams(-1, activity.dp(height)));
+        TextView caption = activity.text(photo.name(), 11, MUTED, false);
         caption.setSingleLine();
         caption.setEllipsize(TextUtils.TruncateAt.END);
-        activity.add(tile, caption, 3);
+        activity.add(tile, caption, 2);
         tile.setFocusable(true);
         tile.setContentDescription("预览 " + photo.name());
         tile.setOnClickListener(v -> preview(album, photo, true));
-        return new ReviewTile(photo, tile, image);
+        return new ReviewTile(photo, tile, image, rating);
+    }
+
+    private void updateRatingBadge(TextView badge, Photo photo) {
+        int stars = ratings.stars(photo);
+        badge.setText(stars == 0 ? "☆" : "★ " + stars);
+        badge.setTextColor(stars == 0 ? TEXT : ACCENT);
+        badge.setContentDescription("评分 " + photo.name() + "，" + RATING_FILTERS[stars + 1]);
+    }
+
+    private void chooseRating(AlbumStore.Album album, Photo photo) {
+        String[] choices = {"清除星级", "★  1 星", "★★  2 星", "★★★  3 星", "★★★★  4 星", "★★★★★  5 星"};
+        new AlertDialog.Builder(activity).setTitle(photo.name())
+                .setSingleChoiceItems(choices, ratings.stars(photo), (dialog, which) -> {
+                    dialog.dismiss();
+                    setRating(album, photo, which);
+                }).setNegativeButton("取消", null).show();
     }
 
     private View thumbnail(Photo photo, int generation) {
@@ -534,8 +649,10 @@ final class AlbumWorkbench {
         TextView status = activity.text("正在打开照片…", 14, MUTED, false);
         canvas.addView(status, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         LinearLayout holder = activity.column();
-        int height = Math.max(180, (int) (activity.getResources().getConfiguration().screenHeightDp * .64));
+        int screenHeight = activity.getResources().getConfiguration().screenHeightDp;
+        int height = Math.max(96, Math.min((int) (screenHeight * .67), screenHeight - (allowDelete ? 162 : 120)));
         holder.addView(canvas, new LinearLayout.LayoutParams(-1, activity.dp(height)));
+        if (allowDelete) addPreviewRating(holder, album, photo);
         AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle(photo.name()).setView(holder)
                 .setPositiveButton("关闭", null).setNegativeButton("100%", null);
         if (allowDelete) builder.setNeutralButton("删除照片", null);
@@ -544,7 +661,10 @@ final class AlbumWorkbench {
         dialog.setOnDismissListener(ignored -> {
             image.setOnImageEventListener(null);
             image.recycle();
-            if (photoDialog == dialog) photoDialog = null;
+            if (photoDialog == dialog) {
+                photoDialog = null;
+                updatePreviewRating = null;
+            }
         });
         dialog.show();
         updateShareScreen();
@@ -624,6 +744,36 @@ final class AlbumWorkbench {
                 }
             });
         });
+    }
+
+    private void addPreviewRating(LinearLayout holder, AlbumStore.Album album, Photo photo) {
+        LinearLayout row = activity.row();
+        row.setPadding(activity.dp(8), 0, activity.dp(8), 0);
+        List<TextView> stars = new ArrayList<>();
+        for (int value = 1; value <= 5; value++) {
+            int score = value;
+            TextView star = activity.compactButton("☆", false, v -> setRating(album, photo, score));
+            star.setPadding(0, 0, 0, 0);
+            star.setContentDescription("评为 " + score + " 星");
+            stars.add(star);
+            row.addView(star, activity.weighted(value == 1 ? 0 : 4));
+        }
+        TextView clear = activity.compactButton("×", false, v -> setRating(album, photo, 0));
+        clear.setPadding(0, 0, 0, 0);
+        clear.setContentDescription("清除星级");
+        row.addView(clear, activity.weighted(4));
+        activity.add(holder, row, 4);
+        updatePreviewRating = () -> {
+            int score = ratings.stars(photo);
+            for (int index = 0; index < stars.size(); index++) {
+                TextView star = stars.get(index);
+                star.setText(index < score ? "★" : "☆");
+                star.setTextColor(index < score ? ACCENT : TEXT);
+                star.setSelected(index + 1 == score);
+            }
+            clear.setEnabled(score != 0);
+        };
+        updatePreviewRating.run();
     }
 
     private void confirmDelete(AlbumStore.Album album, Photo photo, AlertDialog viewer) {

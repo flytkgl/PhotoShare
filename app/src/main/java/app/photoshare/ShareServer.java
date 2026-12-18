@@ -46,6 +46,7 @@ final class ShareServer extends NanoHTTPD {
     private static final int THUMBNAIL_EDGE = 420;
     private static final int PREVIEW_EDGE = 2048;
     private static final int THUMBNAIL_CACHE_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_TRACKED_ARCHIVES = 16;
     private static final String COOKIE = "photo_session";
     private static final String FORM_TYPE = "application/x-www-form-urlencoded";
 
@@ -54,11 +55,13 @@ final class ShareServer extends NanoHTTPD {
     private final String password;
     private final LivePhotos photos;
     private final Consumer<List<Photo>> delivered;
+    private final PhotoRatings ratings;
     private final Assets assets;
     private final String sharePath;
     private final String session;
     private final Semaphore decoders = new Semaphore(2);
     private final Semaphore archives = new Semaphore(2);
+    private final Map<String, ArchiveProgress> archiveProgress = new LinkedHashMap<>();
     private final Map<String, Integer> attempts = new HashMap<>();
     private long attemptsUntil;
     private int attemptsTotal;
@@ -66,14 +69,15 @@ final class ShareServer extends NanoHTTPD {
     private int thumbnailBytes;
 
     ShareServer(String host, String albumName, String password, List<Photo> initial, Assets assets,
-                Consumer<List<Photo>> delivered) {
-        this(host, 0, albumName, password, assets, delivered, new LivePhotos(),
+                Consumer<List<Photo>> delivered, PhotoRatings ratings) {
+        this(host, 0, albumName, password, assets, delivered, ratings, new LivePhotos(),
                 SHARE_PATH_PREFIX + Password.token(18) + "/", Password.token(32));
         photos.replace(initial);
     }
 
     private ShareServer(String host, int port, String albumName, String password, Assets assets,
-                        Consumer<List<Photo>> delivered, LivePhotos photos, String sharePath, String session) {
+                        Consumer<List<Photo>> delivered, PhotoRatings ratings, LivePhotos photos,
+                        String sharePath, String session) {
         super(host, port);
         this.host = host;
         this.albumName = albumName;
@@ -81,6 +85,7 @@ final class ShareServer extends NanoHTTPD {
         this.photos = photos;
         this.assets = assets;
         this.delivered = delivered;
+        this.ratings = ratings;
         this.sharePath = sharePath;
         this.session = session;
         setAsyncRunner(new Connections());
@@ -88,7 +93,7 @@ final class ShareServer extends NanoHTTPD {
 
     ShareServer reopen(int port) throws IOException {
         stop();
-        ShareServer next = new ShareServer(host, port, albumName, password, assets, delivered, photos, sharePath, session);
+        ShareServer next = new ShareServer(host, port, albumName, password, assets, delivered, ratings, photos, sharePath, session);
         try {
             next.start(10_000);
             return next;
@@ -106,6 +111,10 @@ final class ShareServer extends NanoHTTPD {
 
     private String origin() {
         return "http://" + host + ":" + getListeningPort();
+    }
+
+    @Override protected boolean useGzipWhenAccepted(Response response) {
+        return response.getStatus() != NO_CONTENT && super.useGzipWhenAccepted(response);
     }
 
     @Override
@@ -144,10 +153,13 @@ final class ShareServer extends NanoHTTPD {
         }
         if (!authorized(request)) return message(UNAUTHORIZED, "请先输入相册密码。");
         if (post && path.equals("download")) return download(request);
+        if (post && path.startsWith("rating/")) return ratePhoto(request, photoId(path.substring(7)));
         if (method != Method.GET) return message(METHOD_NOT_ALLOWED, "不支持此操作。");
         if (path.equals("photos")) return listPhotos(request.getParms().get("rev"));
+        if (path.equals("ratings")) return listRatings(request.getParms().get("rev"), request.getParms().get("media"));
         String[] parts = path.split("/", -1);
         if (parts.length == 2) {
+            if (parts[0].equals("download-status")) return downloadStatus(parts[1]);
             Photo photo = photos.snapshot().photos().get(photoId(parts[1]));
             if (photo == null) return message(NOT_FOUND, "照片已从相册移除。");
             if (parts[0].equals("thumb")) return preview(photo, THUMBNAIL_EDGE);
@@ -207,10 +219,52 @@ final class ShareServer extends NanoHTTPD {
         JSONArray images = new JSONArray();
         for (Map.Entry<Integer, Photo> entry : snapshot.photos().entrySet()) {
             Photo photo = entry.getValue();
-            images.put(new JSONObject().put("id", entry.getKey()).put("name", photo.name()).put("date", photo.date()));
+            images.put(new JSONObject().put("id", entry.getKey()).put("name", photo.name())
+                    .put("date", photo.date()).put("size", photo.size()));
         }
         String json = new JSONObject().put("name", albumName).put("revision", snapshot.revision()).put("photos", images).toString();
         return newFixedLengthResponse(OK, "application/json; charset=utf-8", json);
+    }
+
+    private Response listRatings(String knownRevision, String knownMedia) throws JSONException {
+        LivePhotos.Snapshot media = photos.snapshot();
+        PhotoRatings.Snapshot snapshot;
+        try {
+            snapshot = ratings.snapshot();
+        } catch (RuntimeException unavailable) {
+            return message(SERVICE_UNAVAILABLE, "暂时无法读取星级。");
+        }
+        if (Long.toString(snapshot.revision()).equals(knownRevision)
+                && Integer.toString(media.revision()).equals(knownMedia)) return message(NO_CONTENT, "");
+        JSONObject values = new JSONObject();
+        if (!snapshot.values().isEmpty()) {
+            for (Map.Entry<Integer, Photo> entry : media.photos().entrySet()) {
+                int stars = snapshot.stars(entry.getValue());
+                if (stars > 0) values.put(Integer.toString(entry.getKey()), stars);
+            }
+        }
+        JSONObject payload = new JSONObject().put("revision", snapshot.revision())
+                .put("media", media.revision()).put("ratings", values);
+        return newFixedLengthResponse(OK, "application/json; charset=utf-8", payload.toString());
+    }
+
+    private Response ratePhoto(IHTTPSession request, int id) throws IOException, BadRequest {
+        Map<String, String> fields = readForm(request, 128);
+        String value = fields.get("stars");
+        if (value == null || !value.matches("[0-5]")) throw new BadRequest();
+        Photo photo = photos.snapshot().photos().get(id);
+        if (photo == null) return message(NOT_FOUND, "照片已从相册移除。");
+        if (!Long.toString(photo.date()).equals(fields.get("date"))
+                || !Long.toString(photo.size()).equals(fields.get("size"))) {
+            return message(CONFLICT, "照片已更新，请返回相册刷新后再评分。");
+        }
+        int stars = Integer.parseInt(value);
+        try {
+            ratings.set(photo, stars);
+        } catch (RuntimeException unavailable) {
+            return message(SERVICE_UNAVAILABLE, "暂时无法保存星级，请重试。");
+        }
+        return message(NO_CONTENT, "");
     }
 
     private Response asset(String filename, String type) throws IOException {
@@ -254,13 +308,17 @@ final class ShareServer extends NanoHTTPD {
 
     private Response original(Photo photo) throws IOException {
         Response response = new DeliveryResponse("application/octet-stream", photo.original().open(),
-                photo.size(), () -> delivered.accept(java.util.Collections.singletonList(photo)));
+                photo.size(), complete -> {
+                    if (complete) delivered.accept(java.util.Collections.singletonList(photo));
+                });
         attachment(response, "photo", safeName(photo.name(), "photo"));
         return response;
     }
 
     private Response download(IHTTPSession request) throws IOException, BadRequest {
         Map<String, String> form = readForm(request, 256 * 1024);
+        String requestId = form.get("requestId");
+        if (requestId != null && !validDownloadId(requestId)) throw new BadRequest();
         LivePhotos.Snapshot snapshot = photos.snapshot();
         List<Photo> selected;
         if ("1".equals(form.get("all"))) {
@@ -282,15 +340,52 @@ final class ShareServer extends NanoHTTPD {
         }
         if (selected.isEmpty()) return message(BAD_REQUEST, "相册里没有可下载的照片。");
         if (!archives.tryAcquire()) return message(TOO_MANY_REQUESTS, "正在打包其他下载，请稍后重试。");
+        ArchiveProgress progress = new ArchiveProgress(selected.size());
+        if (requestId != null && !trackArchive(requestId, progress)) {
+            archives.release();
+            return message(CONFLICT, "下载请求已存在或下载繁忙，请稍后重试。");
+        }
+        ArchiveInput stream;
         try {
-            ArchiveInput stream = new ArchiveInput(selected, archives);
-            Response response = new DeliveryResponse("application/zip", stream, -1, () -> delivered.accept(selected));
-            attachment(response, "album.zip", safeName(albumName, "album") + ".zip");
-            return response;
+            stream = new ArchiveInput(selected, archives, progress);
         } catch (IOException | RuntimeException failure) {
+            progress.finish(false);
             archives.release();
             throw failure;
         }
+        Response response = new DeliveryResponse("application/zip", stream, -1, complete -> {
+            progress.finish(complete);
+            if (complete) delivered.accept(selected);
+        });
+        attachment(response, "album.zip", safeName(albumName, "album") + ".zip");
+        return response;
+    }
+
+    private static boolean validDownloadId(String value) {
+        return value.matches("[0-9a-f]{32}");
+    }
+
+    private synchronized boolean trackArchive(String id, ArchiveProgress progress) {
+        if (archiveProgress.containsKey(id)) return false;
+        if (archiveProgress.size() >= MAX_TRACKED_ARCHIVES) {
+            var entries = archiveProgress.values().iterator();
+            while (entries.hasNext()) {
+                if (entries.next().finished()) {
+                    entries.remove();
+                    break;
+                }
+            }
+            if (archiveProgress.size() >= MAX_TRACKED_ARCHIVES) return false;
+        }
+        archiveProgress.put(id, progress);
+        return true;
+    }
+
+    private synchronized Response downloadStatus(String id) throws JSONException, BadRequest {
+        if (!validDownloadId(id)) throw new BadRequest();
+        ArchiveProgress progress = archiveProgress.get(id);
+        if (progress == null) return message(NOT_FOUND, "尚未找到下载进度。");
+        return newFixedLengthResponse(OK, "application/json; charset=utf-8", progress.json().toString());
     }
 
     private static int photoId(String value) throws BadRequest {
@@ -359,22 +454,27 @@ final class ShareServer extends NanoHTTPD {
 
     private static final class DeliveryResponse extends Response {
         private final DownloadInput input;
-        private final Runnable delivered;
+        private final Consumer<Boolean> onFinished;
 
-        DeliveryResponse(String contentType, InputStream input, long expected, Runnable delivered) {
-            this(contentType, new DownloadInput(input, expected), delivered);
+        DeliveryResponse(String contentType, InputStream input, long expected, Consumer<Boolean> onFinished) {
+            this(contentType, new DownloadInput(input, expected), onFinished);
         }
 
-        private DeliveryResponse(String contentType, DownloadInput input, Runnable delivered) {
+        private DeliveryResponse(String contentType, DownloadInput input, Consumer<Boolean> onFinished) {
             super(OK, contentType, input, -1);
             this.input = input;
-            this.delivered = delivered;
+            this.onFinished = onFinished;
         }
 
         @Override protected void send(OutputStream outputStream) {
             DownloadOutput output = new DownloadOutput(outputStream);
-            super.send(output);
-            if (input.complete && !output.failed) delivered.run();
+            boolean complete = false;
+            try {
+                super.send(output);
+                complete = input.complete && !output.failed;
+            } finally {
+                onFinished.accept(complete);
+            }
         }
     }
 
@@ -448,10 +548,10 @@ final class ShareServer extends NanoHTTPD {
     private static final class ArchiveInput extends PipedInputStream {
         private volatile IOException failure;
 
-        ArchiveInput(List<Photo> photos, Semaphore archives) throws IOException {
+        ArchiveInput(List<Photo> photos, Semaphore archives, ArchiveProgress progress) throws IOException {
             super(64 * 1024);
             PipedOutputStream sink = new PipedOutputStream(this);
-            Thread producer = new Thread(() -> writeArchive(photos, archives, sink), "PhotoShare ZIP");
+            Thread producer = new Thread(() -> writeArchive(photos, archives, progress, sink), "PhotoShare ZIP");
             producer.setDaemon(true);
             producer.start();
         }
@@ -462,7 +562,8 @@ final class ShareServer extends NanoHTTPD {
             return count;
         }
 
-        private void writeArchive(List<Photo> photos, Semaphore archives, PipedOutputStream sink) {
+        private void writeArchive(List<Photo> photos, Semaphore archives, ArchiveProgress progress,
+                                  PipedOutputStream sink) {
             try (PipedOutputStream output = sink;
                  ZipOutputStream zip = new ZipOutputStream(new FilterOutputStream(output) {
                      @Override public void write(byte[] data, int offset, int length) throws IOException {
@@ -484,9 +585,13 @@ final class ShareServer extends NanoHTTPD {
                             if (photo.date() > 0) entry.setTime(photo.date());
                             zip.putNextEntry(entry);
                             int count;
-                            while ((count = image.read(buffer)) != -1) zip.write(buffer, 0, count);
+                            while ((count = image.read(buffer)) != -1) {
+                                zip.write(buffer, 0, count);
+                                progress.bytes += count;
+                            }
                             zip.closeEntry();
                         }
+                        progress.packed++;
                     }
                 } catch (IOException | RuntimeException problem) {
                     failure = new IOException("无法完成相册下载", problem);
@@ -509,6 +614,24 @@ final class ShareServer extends NanoHTTPD {
                 String candidate = stem + " (" + counter++ + ")" + extension;
                 if (names.add(candidate.toLowerCase(Locale.ROOT))) return candidate;
             }
+        }
+    }
+
+    private static final class ArchiveProgress {
+        private final int total;
+        private volatile int packed;
+        private volatile long bytes;
+        private volatile String state = "streaming";
+
+        ArchiveProgress(int total) { this.total = total; }
+
+        void finish(boolean complete) { state = complete ? "sent" : "failed"; }
+
+        boolean finished() { return !state.equals("streaming"); }
+
+        JSONObject json() throws JSONException {
+            return new JSONObject().put("state", state).put("total", total)
+                    .put("packed", packed).put("bytes", bytes);
         }
     }
 }

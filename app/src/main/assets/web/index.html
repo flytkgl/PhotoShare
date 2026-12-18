@@ -32,23 +32,49 @@
       </form>
     </section>
     <section id="album" hidden>
-      <div class="album-intro">
-        <div>
+      <div class="album-header">
+        <div class="album-intro">
           <h1 id="album-title" tabindex="-1"></h1>
           <p id="album-count" class="album-count"></p>
         </div>
-        <button id="open-cart" class="button" type="button" aria-haspopup="dialog">
-          下载清单 <span id="cart-badge" class="count-badge" hidden></span>
-        </button>
+        <div class="album-actions">
+          <div id="rating-tools" class="rating-tools" hidden>
+            <label class="sr-only" for="rating-filter">按星级筛选</label>
+            <select id="rating-filter" class="button">
+              <option value="-1">全部星级</option>
+              <option value="0">未评级</option>
+              <option value="1">1 星</option>
+              <option value="2">2 星</option>
+              <option value="3">3 星</option>
+              <option value="4">4 星</option>
+              <option value="5">5 星</option>
+            </select>
+            <button id="add-rated" type="button" class="button" hidden>加入筛选结果</button>
+          </div>
+          <button id="open-cart" class="button" type="button" aria-haspopup="dialog">
+            下载清单 <span id="cart-badge" class="count-badge" hidden></span>
+          </button>
+        </div>
       </div>
       <p id="empty" class="notice" hidden>这个文件夹里没有照片。</p>
       <div id="photos"></div>
       <div id="photos-end" aria-hidden="true" hidden></div>
+      <p id="ratings-announcement" class="sr-only" role="status"></p>
     </section>
   </main>
 
   <div id="cart-dock" class="cart-dock" hidden>
-    <div class="shell dock-inner">
+    <div class="shell" id="dock-download-status">
+      <section class="download-feedback" id="download-feedback" aria-label="ZIP 下载进度" hidden>
+        <div>
+          <p id="download-title" role="status"></p>
+          <p id="download-detail"></p>
+          <progress id="download-progress" aria-label="照片打包进度"></progress>
+        </div>
+        <button class="icon-button" id="dismiss-download" type="button" aria-label="关闭下载提示" hidden>×</button>
+      </section>
+    </div>
+    <div class="shell dock-inner" id="dock-actions">
       <button type="button" class="button" id="dock-cart" aria-haspopup="dialog">
         查看清单 <span id="dock-count" class="count-badge"></span>
       </button>
@@ -61,6 +87,7 @@
     <input name="all" value="0">
     <input name="photoIds">
     <input name="revision">
+    <input name="requestId">
   </form>
   <iframe name="zip-download" id="zip-download" title="下载状态" hidden></iframe>
 
@@ -79,12 +106,22 @@
     </div>
     <footer class="cart-footer">
       <p id="cart-notice" class="cart-notice" role="status" hidden></p>
+      <div id="cart-download-status"></div>
       <div class="cart-tools">
         <button type="button" class="button plain" id="cart-all">加入全部</button>
         <button type="button" class="button plain secondary" id="cart-clear">清空</button>
         <button type="button" class="button primary" id="cart-download">打包下载</button>
       </div>
     </footer>
+  </dialog>
+
+  <dialog id="rate-photo" class="rating-dialog" aria-labelledby="rating-title">
+    <header class="rating-dialog-top">
+      <h2 id="rating-title"></h2>
+      <button class="icon-button" id="close-rating" type="button" aria-label="关闭评分" autofocus>×</button>
+    </header>
+    <div id="tile-stars" class="photo-ratings" role="group" aria-label="评分"></div>
+    <p id="rating-error" class="rating-error" role="alert" hidden></p>
   </dialog>
 
   <dialog id="viewer" aria-labelledby="photo-name">
@@ -101,11 +138,15 @@
       <img id="large-photo" alt="" draggable="false" hidden>
       <p id="photo-error" class="notice" hidden>这张照片无法预览，可以下载原图。</p>
     </div>
-    <div class="viewer-actions">
-      <button type="button" class="button plain zoom-toggle" id="viewer-zoom" title="以 100% 显示预览图" disabled>100%</button>
-      <button type="button" class="button" id="select-current">加入清单</button>
-      <a id="original" class="button primary" download>下载原图</a>
-    </div>
+    <footer class="viewer-footer">
+      <div id="viewer-stars" class="photo-ratings" role="group" aria-label="评分"></div>
+      <p id="viewer-rating-error" class="rating-error" role="alert" hidden></p>
+      <div class="viewer-actions">
+        <button type="button" class="button plain zoom-toggle" id="viewer-zoom" title="以 100% 显示预览图" disabled>100%</button>
+        <button type="button" class="button" id="select-current">加入清单</button>
+        <a id="original" class="button primary" download>下载原图</a>
+      </div>
+    </footer>
   </dialog>
 </body>
 </html>

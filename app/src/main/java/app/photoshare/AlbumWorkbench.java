@@ -3,6 +3,7 @@ package app.photoshare;
 import static app.photoshare.MainActivity.*;
 
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.InsetDrawable;
@@ -14,6 +15,10 @@ import android.text.TextUtils;
 import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -40,7 +45,7 @@ import java.util.function.Consumer;
 
 final class AlbumWorkbench {
     private enum Tab { SHOOT, REVIEW, DELIVERED }
-    private record FolderState(String name, boolean writable, List<Photo> photos, String error) {}
+    private record FolderState(String path, boolean writable, List<Photo> photos, String error) {}
     private record ThumbKey(String photo, long date, long bytes) {}
     private static final int PHOTO_PAGE = 36;
     private static final int DELIVERY_PAGE = 50;
@@ -68,7 +73,7 @@ final class AlbumWorkbench {
     private volatile int renderGeneration;
     private boolean listening;
     private boolean cameraRequested;
-    private AlertDialog photoDialog;
+    private Dialog photoDialog;
     private Runnable updatePreviewRating;
     private ReviewGrid reviewGrid;
 
@@ -151,10 +156,10 @@ final class AlbumWorkbench {
             FolderState details;
             try {
                 var resolver = activity.getContentResolver();
-                details = new FolderState(AlbumMedia.folderName(resolver, album.folder()),
+                details = new FolderState(AlbumMedia.folderAccessPath(activity, album.folder()),
                         AlbumMedia.hasWriteGrant(resolver, album.folder()), AlbumMedia.scan(resolver, album.folder()), null);
             } catch (IOException | RuntimeException inaccessible) {
-                details = new FolderState("相册文件夹", false, Collections.emptyList(), "无法读取文件夹，请重新选择或授权。");
+                details = new FolderState(null, false, Collections.emptyList(), "无法读取文件夹，请重新选择或授权。");
             }
             List<DeliveryStore.Item> history;
             boolean failed;
@@ -293,7 +298,7 @@ final class AlbumWorkbench {
         boolean pending = album.id().equals(camera.pendingAlbum());
         LinearLayout panel = activity.card();
         activity.add(panel, activity.text("相机 FTP", 21, TEXT, true), 0);
-        if (folder != null && folder.error() == null) addSetting(panel, "收图文件夹", folder.name());
+        if (folder != null && folder.error() == null) addSetting(panel, "收图文件夹", folder.path());
         if (profile == null) {
             activity.add(panel, activity.text("添加相机后，所有相册共用这套 FTP 参数。启动 FTP 的相册会接收照片。",
                     14, MUTED, false), 8);
@@ -508,7 +513,7 @@ final class AlbumWorkbench {
                 for (int slot = 0; slot < columns; slot++) {
                     LinearLayout.LayoutParams position = activity.weighted(slot == 0 ? 0 : 4);
                     if (rendered < limit) {
-                        ReviewTile tile = photoTile(album, photos.get(rendered++), tileHeight);
+                        ReviewTile tile = photoTile(album, photos, rendered++, tileHeight);
                         tiles.add(tile);
                         row.addView(tile.view(), position);
                     } else {
@@ -553,7 +558,8 @@ final class AlbumWorkbench {
         }
     }
 
-    private ReviewTile photoTile(AlbumStore.Album album, Photo photo, int height) {
+    private ReviewTile photoTile(AlbumStore.Album album, List<Photo> photos, int index, int height) {
+        Photo photo = photos.get(index);
         LinearLayout tile = activity.column();
         ImageView image = thumbnailImage();
         FrameLayout cover = thumbnailFrame(image);
@@ -573,7 +579,7 @@ final class AlbumWorkbench {
         activity.add(tile, caption, 2);
         tile.setFocusable(true);
         tile.setContentDescription("预览 " + photo.name());
-        tile.setOnClickListener(v -> preview(album, photo, true));
+        tile.setOnClickListener(v -> new Preview(album, photos, index, true).show());
         return new ReviewTile(photo, tile, image, rating);
     }
 
@@ -640,143 +646,269 @@ final class AlbumWorkbench {
         if (photoDialog != null) activity.applyShareScreen(photoDialog.getWindow());
     }
 
-    private void preview(AlbumStore.Album album, Photo photo, boolean allowDelete) {
-        FrameLayout canvas = new FrameLayout(activity);
-        canvas.setBackgroundColor(BG);
-        PhotoZoomView image = new PhotoZoomView(activity);
-        image.setContentDescription(photo.name());
-        canvas.addView(image, new FrameLayout.LayoutParams(-1, -1));
-        TextView status = activity.text("正在打开照片…", 14, MUTED, false);
-        canvas.addView(status, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-        LinearLayout holder = activity.column();
-        int screenHeight = activity.getResources().getConfiguration().screenHeightDp;
-        int height = Math.max(96, Math.min((int) (screenHeight * .67), screenHeight - (allowDelete ? 162 : 120)));
-        holder.addView(canvas, new LinearLayout.LayoutParams(-1, activity.dp(height)));
-        if (allowDelete) addPreviewRating(holder, album, photo);
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle(photo.name()).setView(holder)
-                .setPositiveButton("关闭", null).setNegativeButton("100%", null);
-        if (allowDelete) builder.setNeutralButton("删除照片", null);
-        AlertDialog dialog = builder.create();
-        photoDialog = dialog;
-        dialog.setOnDismissListener(ignored -> {
-            image.setOnImageEventListener(null);
-            image.recycle();
-            if (photoDialog == dialog) {
-                photoDialog = null;
-                updatePreviewRating = null;
-            }
-        });
-        dialog.show();
-        updateShareScreen();
-        if (allowDelete) {
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> confirmDelete(album, photo, dialog));
-        }
-        TextView zoom = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
-        zoom.setEnabled(false);
-        zoom.setOnClickListener(v -> image.toggleActualSize());
-        Runnable updateZoom = () -> {
-            zoom.setText(image.isZoomed() ? "适应屏幕" : "100%");
-            zoom.setEnabled(image.isReady() && (image.isZoomed() || image.getMinScale() < 1f));
-        };
-        image.setOnStateChangedListener(new SubsamplingScaleImageView.DefaultOnStateChangedListener() {
-            @Override public void onScaleChanged(float scale, int origin) { updateZoom.run(); }
-        });
+    private final class Preview {
+        private final Dialog dialog = new Dialog(activity, android.R.style.Theme_Material_NoActionBar);
+        private final FrameLayout canvas = new FrameLayout(activity);
+        private final LinearLayout toolbar = activity.row();
+        private final LinearLayout footer = activity.column();
+        private final TextView title = activity.text("", 16, TEXT, true);
+        private final TextView position = activity.text("", 12, MUTED, false);
+        private final TextView status = activity.text("", 14, MUTED, false);
+        private final TextView zoom;
+        private final AlbumStore.Album album;
+        private final List<Photo> photos;
+        private final TextView delete;
+        private PhotoZoomView image;
+        private int index;
 
-        class Loader extends SubsamplingScaleImageView.DefaultOnImageEventListener {
-            private boolean usingPreview;
-
-            @Override public void onReady() {
-                status.setVisibility(View.GONE);
-                image.postOnAnimation(updateZoom);
-            }
-
-            @Override public void onImageLoadError(Exception failure) { fallback(); }
-
-            @Override public void onTileLoadError(Exception failure) { fallback(); }
-
-            void fallback() {
-                if (!dialog.isShowing() || usingPreview) return;
-                usingPreview = true;
-                image.recycle();
-                zoom.setEnabled(false);
-                status.setVisibility(View.VISIBLE);
-                work.execute(() -> {
-                    Bitmap bitmap = decode(photo, 2048);
-                    activity.runOnUiThread(() -> {
-                        if (!dialog.isShowing() || activity.isDestroyed()) {
-                            if (bitmap != null) bitmap.recycle();
-                            return;
-                        }
-                        if (bitmap == null) status.setText("照片无法预览，可能已移动或格式不受支持。");
-                        else {
-                            image.setOrientation(SubsamplingScaleImageView.ORIENTATION_0);
-                            image.setImage(ImageSource.bitmap(bitmap));
-                        }
-                    });
-                });
-            }
+        Preview(AlbumStore.Album album, List<Photo> photos, int index, boolean allowDelete) {
+            this.album = album;
+            this.photos = photos;
+            this.index = index;
+            zoom = activity.compactButton("100%", false, v -> image.toggleActualSize());
+            delete = allowDelete ? activity.compactButton("删除照片", false,
+                    v -> confirmDelete(album, currentPhoto(), dialog, v)) : null;
         }
 
-        Loader loader = new Loader();
-        image.setOnImageEventListener(loader);
-        Uri file = AlbumMedia.photoDocument(album.folder(), photo);
-        work.execute(() -> {
-            int degrees;
-            try {
-                degrees = switch (AlbumMedia.orientation(activity.getContentResolver(), file)) {
-                    case ExifInterface.ORIENTATION_ROTATE_90 -> 90;
-                    case ExifInterface.ORIENTATION_ROTATE_180 -> 180;
-                    case ExifInterface.ORIENTATION_ROTATE_270 -> 270;
-                    case ExifInterface.ORIENTATION_FLIP_HORIZONTAL, ExifInterface.ORIENTATION_FLIP_VERTICAL,
-                         ExifInterface.ORIENTATION_TRANSPOSE, ExifInterface.ORIENTATION_TRANSVERSE -> -1;
-                    default -> 0;
-                };
-            } catch (RuntimeException inaccessible) {
-                degrees = -1;
-            }
-            int originalRotation = degrees;
-            activity.runOnUiThread(() -> {
-                if (!dialog.isShowing() || activity.isDestroyed()) return;
-                if (originalRotation < 0) loader.fallback();
-                else {
-                    image.setOrientation(originalRotation);
-                    image.setImage(ImageSource.uri(file));
+        void show() {
+            FrameLayout layout = new FrameLayout(activity);
+            layout.setBackgroundColor(BG);
+            canvas.addView(status, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+            layout.addView(canvas, new FrameLayout.LayoutParams(-1, -1));
+
+            title.setSingleLine();
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            toolbar.addView(title, activity.weighted(0));
+            if (photos.size() > 1) toolbar.addView(position);
+            TextView close = activity.compactButton("关闭", false, v -> dialog.dismiss());
+            LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(-2, -2);
+            end.setMarginStart(activity.dp(8));
+            toolbar.addView(close, end);
+
+            if (delete != null) addRatingControls();
+            LinearLayout actions = activity.row();
+            actions.addView(zoom, activity.weighted(0));
+            if (delete != null) actions.addView(delete, activity.weighted(4));
+            activity.add(footer, actions, 4);
+            toolbar.setBackgroundColor(0xe6101311);
+            footer.setBackgroundColor(0xe6101311);
+            layout.addView(toolbar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+            layout.addView(footer, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+            padControls(0, 0, 0, 0);
+            layout.setOnApplyWindowInsetsListener((view, insets) -> {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    var safe = insets.getInsets(WindowInsets.Type.displayCutout() | WindowInsets.Type.captionBar());
+                    padControls(safe.left, safe.top, safe.right, safe.bottom);
+                } else if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
+                    var cutout = insets.getDisplayCutout();
+                    padControls(cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
+                            cutout.getSafeInsetRight(), cutout.getSafeInsetBottom());
+                }
+                return insets;
+            });
+
+            dialog.setContentView(layout);
+            dialog.setOnDismissListener(ignored -> {
+                releaseImage();
+                if (photoDialog == dialog) {
+                    photoDialog = null;
+                    updatePreviewRating = null;
                 }
             });
-        });
-    }
-
-    private void addPreviewRating(LinearLayout holder, AlbumStore.Album album, Photo photo) {
-        LinearLayout row = activity.row();
-        row.setPadding(activity.dp(8), 0, activity.dp(8), 0);
-        List<TextView> stars = new ArrayList<>();
-        for (int value = 1; value <= 5; value++) {
-            int score = value;
-            TextView star = activity.compactButton("☆", false, v -> setRating(album, photo, score));
-            star.setPadding(0, 0, 0, 0);
-            star.setContentDescription("评为 " + score + " 星");
-            stars.add(star);
-            row.addView(star, activity.weighted(value == 1 ? 0 : 4));
+            photoDialog = dialog;
+            dialog.show();
+            enterFullscreen(dialog.getWindow());
+            updateShareScreen();
+            loadPhoto();
         }
-        TextView clear = activity.compactButton("×", false, v -> setRating(album, photo, 0));
-        clear.setPadding(0, 0, 0, 0);
-        clear.setContentDescription("清除星级");
-        row.addView(clear, activity.weighted(4));
-        activity.add(holder, row, 4);
-        updatePreviewRating = () -> {
-            int score = ratings.stars(photo);
-            for (int index = 0; index < stars.size(); index++) {
-                TextView star = stars.get(index);
-                star.setText(index < score ? "★" : "☆");
-                star.setTextColor(index < score ? ACCENT : TEXT);
-                star.setSelected(index + 1 == score);
+
+        private void padControls(int left, int top, int right, int bottom) {
+            int side = activity.dp(8);
+            int vertical = activity.dp(4);
+            toolbar.setPadding(left + side, top + vertical, right + side, vertical);
+            footer.setPadding(left + side, vertical, right + side, bottom + vertical);
+        }
+
+        private Photo currentPhoto() { return photos.get(index); }
+
+        private void turnPage(int offset) {
+            int next = index + offset;
+            if (next < 0 || next >= photos.size() || (delete != null && !delete.isEnabled())) return;
+            index = next;
+            loadPhoto();
+        }
+
+        private void releaseImage() {
+            if (image == null) return;
+            image.setOnClickListener(null);
+            image.setOnStateChangedListener(null);
+            image.setOnImageEventListener(null);
+            image.recycle();
+            canvas.removeView(image);
+            image = null;
+        }
+
+        private void loadPhoto() {
+            releaseImage();
+            Photo photo = currentPhoto();
+            title.setText(photo.name());
+            position.setText((index + 1) + " / " + photos.size());
+            status.setText("正在打开照片…");
+            status.setVisibility(View.VISIBLE);
+            zoom.setText("100%");
+            zoom.setEnabled(false);
+            if (delete != null) updatePreviewRating.run();
+
+            PhotoZoomView page = new PhotoZoomView(activity, this::turnPage);
+            page.setOnClickListener(v -> {
+                int visibility = toolbar.isShown() ? View.GONE : View.VISIBLE;
+                toolbar.setVisibility(visibility);
+                footer.setVisibility(visibility);
+                describePhoto(page, photo);
+            });
+            describePhoto(page, photo);
+            image = page;
+            canvas.addView(page, 0, new FrameLayout.LayoutParams(-1, -1));
+            loadImage(photo, page);
+        }
+
+        private void describePhoto(PhotoZoomView page, Photo photo) {
+            page.setContentDescription(photo.name() + (toolbar.getVisibility() == View.VISIBLE
+                    ? "，点按隐藏控件" : "，点按显示控件"));
+        }
+
+        private boolean isCurrent(PhotoZoomView page) {
+            return page == image && dialog.isShowing() && !activity.isDestroyed();
+        }
+
+        private void loadImage(Photo photo, PhotoZoomView page) {
+            Runnable updateZoom = () -> {
+                if (!isCurrent(page)) return;
+                zoom.setText(page.isZoomed() ? "适应屏幕" : "100%");
+                zoom.setEnabled(page.isReady() && (page.isZoomed() || page.getMinScale() < 1f));
+            };
+            page.setOnStateChangedListener(new SubsamplingScaleImageView.DefaultOnStateChangedListener() {
+                @Override public void onScaleChanged(float scale, int origin) { updateZoom.run(); }
+            });
+
+            class Loader extends SubsamplingScaleImageView.DefaultOnImageEventListener {
+                private boolean usingPreview;
+
+                @Override public void onReady() {
+                    if (!isCurrent(page)) return;
+                    status.setVisibility(View.GONE);
+                    page.postOnAnimation(updateZoom);
+                }
+
+                @Override public void onImageLoadError(Exception failure) { fallback(); }
+
+                @Override public void onTileLoadError(Exception failure) { fallback(); }
+
+                void fallback() {
+                    if (!isCurrent(page) || usingPreview) return;
+                    usingPreview = true;
+                    page.recycle();
+                    zoom.setEnabled(false);
+                    status.setVisibility(View.VISIBLE);
+                    work.execute(() -> {
+                        Bitmap bitmap = decode(photo, 2048);
+                        activity.runOnUiThread(() -> {
+                            if (!isCurrent(page)) {
+                                if (bitmap != null) bitmap.recycle();
+                                return;
+                            }
+                            if (bitmap == null) status.setText("照片无法预览，可能已移动或格式不受支持。");
+                            else {
+                                page.setOrientation(SubsamplingScaleImageView.ORIENTATION_0);
+                                page.setImage(ImageSource.bitmap(bitmap));
+                            }
+                        });
+                    });
+                }
             }
-            clear.setEnabled(score != 0);
-        };
-        updatePreviewRating.run();
+
+            Loader loader = new Loader();
+            page.setOnImageEventListener(loader);
+            Uri file = AlbumMedia.photoDocument(album.folder(), photo);
+            work.execute(() -> {
+                int degrees;
+                try {
+                    degrees = switch (AlbumMedia.orientation(activity.getContentResolver(), file)) {
+                        case ExifInterface.ORIENTATION_ROTATE_90 -> 90;
+                        case ExifInterface.ORIENTATION_ROTATE_180 -> 180;
+                        case ExifInterface.ORIENTATION_ROTATE_270 -> 270;
+                        case ExifInterface.ORIENTATION_FLIP_HORIZONTAL, ExifInterface.ORIENTATION_FLIP_VERTICAL,
+                             ExifInterface.ORIENTATION_TRANSPOSE, ExifInterface.ORIENTATION_TRANSVERSE -> -1;
+                        default -> 0;
+                    };
+                } catch (RuntimeException inaccessible) {
+                    degrees = -1;
+                }
+                int originalRotation = degrees;
+                activity.runOnUiThread(() -> {
+                    if (!isCurrent(page)) return;
+                    if (originalRotation < 0) loader.fallback();
+                    else {
+                        page.setOrientation(originalRotation);
+                        page.setImage(ImageSource.uri(file));
+                    }
+                });
+            });
+        }
+
+        private void addRatingControls() {
+            LinearLayout row = activity.row();
+            List<TextView> stars = new ArrayList<>();
+            for (int value = 1; value <= 5; value++) {
+                int score = value;
+                TextView star = activity.compactButton("☆", false, v -> setRating(album, currentPhoto(), score));
+                star.setPadding(0, 0, 0, 0);
+                star.setContentDescription("评为 " + score + " 星");
+                stars.add(star);
+                row.addView(star, activity.weighted(value == 1 ? 0 : 4));
+            }
+            TextView clear = activity.compactButton("×", false, v -> setRating(album, currentPhoto(), 0));
+            clear.setPadding(0, 0, 0, 0);
+            clear.setContentDescription("清除星级");
+            row.addView(clear, activity.weighted(4));
+            activity.add(footer, row, 0);
+            updatePreviewRating = () -> {
+                int score = ratings.stars(currentPhoto());
+                for (int index = 0; index < stars.size(); index++) {
+                    TextView star = stars.get(index);
+                    star.setText(index < score ? "★" : "☆");
+                    star.setTextColor(index < score ? ACCENT : TEXT);
+                    star.setSelected(index + 1 == score);
+                }
+                clear.setEnabled(score != 0);
+            };
+        }
     }
 
-    private void confirmDelete(AlbumStore.Album album, Photo photo, AlertDialog viewer) {
+    @SuppressWarnings("deprecation")
+    private void enterFullscreen(Window window) {
+        window.setLayout(-1, -1);
+        if (Build.VERSION.SDK_INT >= 28) {
+            var params = window.getAttributes();
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(params);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false);
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                controller.hide(WindowInsets.Type.systemBars());
+            }
+        } else {
+            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        }
+    }
+
+    private void confirmDelete(AlbumStore.Album album, Photo photo, Dialog viewer, View button) {
         if (!AlbumMedia.hasWriteGrant(activity.getContentResolver(), album.folder())) {
             activity.toast("文件夹为只读，请编辑相册并重新选择文件夹以授权。");
             return;
@@ -784,7 +916,7 @@ final class AlbumWorkbench {
         new AlertDialog.Builder(activity).setTitle("删除照片？")
                 .setMessage("「" + photo.name() + "」将从相册文件夹中删除。")
                 .setNegativeButton("取消", null).setPositiveButton("删除", (dialog, which) -> {
-                    viewer.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(false);
+                    button.setEnabled(false);
                     work.execute(() -> {
                         boolean removed;
                         try { removed = AlbumMedia.delete(activity.getContentResolver(), album.folder(), photo); }
@@ -795,7 +927,7 @@ final class AlbumWorkbench {
                             if (activity.isDestroyed()) return;
                             if (success) viewer.dismiss();
                             else {
-                                viewer.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(true);
+                                button.setEnabled(true);
                                 activity.toast("删除失败，请检查文件夹权限或刷新列表。");
                             }
                         });
@@ -832,7 +964,7 @@ final class AlbumWorkbench {
                 line.addView(activity.text("›", 21, MUTED, false));
                 card.setFocusable(true);
                 card.setContentDescription("预览 " + item.name() + "，" + details);
-                card.setOnClickListener(v -> preview(album, photo, false));
+                card.setOnClickListener(v -> new Preview(album, Collections.singletonList(photo), 0, false).show());
             }
             card.addView(line);
             activity.add(screen, card, 9);

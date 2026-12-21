@@ -42,6 +42,10 @@
 
 二维码面板中的「分享时保持屏幕常亮」默认关闭。打开后，近享相册在前台时屏幕保持点亮。关掉开关或停止最后一个网页分享后，屏幕恢复按系统设置自动熄灭。
 
+## 检查更新
+
+在 App 首页打开「⋯」菜单，点「检查更新」。发现新版本后可查看更新日志并下载 APK。下载和校验完成后，Android 会打开安装确认界面。首次从近享相册安装时，按系统提示授权。首次从 1.25 或更早的调试签名版本切换到正式签名版时，需要先卸载旧 App。卸载会移除 App 内保存的相册配置、评分和交付记录，手机文件夹里的原照片会保留。
+
 ## 构建
 
 使用 JDK 17 和 Android SDK Platform 35。用 Android Studio 打开项目根目录，或在 Windows PowerShell 中执行：
@@ -55,6 +59,10 @@
 ```powershell
 adb install -r .\app\build\outputs\apk\debug\app-debug.apk
 ```
+
+正式版使用独立签名。将包含 `storeFile`、`storePassword`、`keyAlias` 和 `keyPassword` 的配置文件放在用户目录的 `.android/photoshare-release.properties`，或用环境变量 `PHOTOSHARE_SIGNING_PROPERTIES` 指向它。`storeFile` 可填写相对于该配置文件的路径。配置好签名后，执行 `./gradlew assembleRelease`。签名文件和配置文件请保存在仓库之外。
+
+发布时提高 `versionCode`，并使用与 `versionName` 对应的正式标签和 APK 文件名，例如 `v1.26` 和 `PhotoShare-v1.26.apk`。将签名后的 APK 上传到 GitHub Release，并在 Release 正文填写更新日志。每次发布沿用同一正式签名。
 
 ## 许可证
 

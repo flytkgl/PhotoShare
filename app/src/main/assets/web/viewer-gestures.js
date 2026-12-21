@@ -4,7 +4,7 @@ const DOUBLE_TAP_DISTANCE = 26;
 const SWIPE_DISTANCE = 48;
 const FIT = { scale: 1, x: 0, y: 0 };
 
-export function attachPhotoGestures(stage, image, zoomButton, turnPage) {
+export function attachPhotoGestures(stage, image, zoomButton, turnPage, tapPhoto) {
   const pointers = new Map();
   let ready = false;
   let fitted = null;
@@ -12,6 +12,11 @@ export function attachPhotoGestures(stage, image, zoomButton, turnPage) {
   let drag = null;
   let pinch = null;
   let lastTap = null;
+
+  function clearTap() {
+    if (lastTap) clearTimeout(lastTap.timer);
+    lastTap = null;
+  }
 
   function reset() {
     ready = false;
@@ -28,7 +33,7 @@ export function attachPhotoGestures(stage, image, zoomButton, turnPage) {
     pointers.clear();
     drag = null;
     pinch = null;
-    lastTap = null;
+    clearTap();
   }
 
   function measure() {
@@ -89,7 +94,7 @@ export function attachPhotoGestures(stage, image, zoomButton, turnPage) {
       startDrag(at, event.target === image);
     } else {
       pinch = { ...pinchPoints(), origin: view };
-      lastTap = null;
+      clearTap();
       drag = null;
     }
   });
@@ -105,6 +110,7 @@ export function attachPhotoGestures(stage, image, zoomButton, turnPage) {
     }
     if (!drag.moved && distance(at, drag.start) <= TAP_MOVE) return;
     drag.moved = true;
+    clearTap();
     if (drag.origin.scale > 1) {
       paint({ scale: drag.origin.scale, x: drag.origin.x + at.x - drag.start.x, y: drag.origin.y + at.y - drag.start.y });
     }
@@ -120,7 +126,7 @@ export function attachPhotoGestures(stage, image, zoomButton, turnPage) {
     const ended = drag;
     drag = null;
     if (!completed || ended.afterPinch) {
-      lastTap = null;
+      clearTap();
       return;
     }
     const at = point(event);
@@ -128,18 +134,26 @@ export function attachPhotoGestures(stage, image, zoomButton, turnPage) {
     const dy = at.y - ended.start.y;
     if (event.pointerType === 'touch' && ended.origin.scale === 1
         && Math.abs(dx) >= SWIPE_DISTANCE && Math.abs(dx) > Math.abs(dy) * 1.5) {
-      lastTap = null;
+      clearTap();
       turnPage(dx < 0 ? 1 : -1);
       return;
     }
     const now = performance.now();
-    if (!ended.onImage || ended.moved || distance(at, ended.start) > TAP_MOVE || now - ended.startedAt > TAP_TIME) {
-      lastTap = null;
-    } else if (lastTap && now - lastTap.at <= TAP_TIME && distance(at, lastTap.point) <= DOUBLE_TAP_DISTANCE) {
-      lastTap = null;
+    if (ended.moved || distance(at, ended.start) > TAP_MOVE || now - ended.startedAt > TAP_TIME) {
+      clearTap();
+    } else if (ended.onImage && lastTap?.onImage && now - lastTap.at <= TAP_TIME
+        && distance(at, lastTap.point) <= DOUBLE_TAP_DISTANCE) {
+      clearTap();
       toggleZoom(at);
     } else {
-      lastTap = { at: now, point: at };
+      if (lastTap) {
+        clearTap();
+        tapPhoto();
+      }
+      lastTap = { at: now, point: at, onImage: ended.onImage, timer: setTimeout(() => {
+        lastTap = null;
+        tapPhoto();
+      }, TAP_TIME) };
     }
   }
 

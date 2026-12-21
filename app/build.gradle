@@ -2,6 +2,16 @@ plugins {
     id 'com.android.application'
 }
 
+def signingPropertiesFile = file(providers.environmentVariable('PHOTOSHARE_SIGNING_PROPERTIES').getOrElse(
+        new File(System.getProperty('user.home'), '.android/photoshare-release.properties').path))
+def releaseSigning = new Properties()
+if (signingPropertiesFile.isFile()) {
+    signingPropertiesFile.withInputStream { releaseSigning.load(it) }
+    ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].each { name ->
+        if (!releaseSigning.getProperty(name)) throw new GradleException("Missing ${name} in PhotoShare signing properties")
+    }
+}
+
 android {
     namespace 'app.photoshare'
     compileSdk 35
@@ -10,8 +20,25 @@ android {
         applicationId 'app.photoshare'
         minSdk 26
         targetSdk 35
-        versionCode 26
-        versionName '1.25'
+        versionCode 27
+        versionName '1.26'
+    }
+
+    if (!releaseSigning.isEmpty()) {
+        signingConfigs {
+            release {
+                def storePath = new File(releaseSigning.getProperty('storeFile'))
+                storeFile = storePath.absolute ? storePath : new File(signingPropertiesFile.parentFile, storePath.path)
+                storePassword = releaseSigning.getProperty('storePassword')
+                keyAlias = releaseSigning.getProperty('keyAlias')
+                keyPassword = releaseSigning.getProperty('keyPassword')
+            }
+        }
+        buildTypes {
+            release {
+                signingConfig signingConfigs.release
+            }
+        }
     }
 
     compileOptions {
@@ -22,6 +49,7 @@ android {
 
 dependencies {
     implementation 'androidx.annotation:annotation:1.8.1'
+    implementation 'androidx.core:core:1.13.1'
     implementation 'androidx.exifinterface:exifinterface:1.4.2'
     implementation 'com.davemorrissey.labs:subsampling-scale-image-view-androidx:3.10.0'
     implementation 'org.nanohttpd:nanohttpd:2.3.1'

@@ -164,7 +164,7 @@ body.has-download-feedback .toast { bottom: calc(142px + var(--safe-bottom)); }
   max-width: none;
   max-height: none;
   margin: 0;
-  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+  padding: 0;
   border: 0;
   color: var(--text);
   background: #101311;
@@ -172,16 +172,19 @@ body.has-download-feedback .toast { bottom: calc(142px + var(--safe-bottom)); }
   overflow: clip;
 }
 @supports (height: 100dvh) {
-  #viewer { height: min(100dvh, var(--viewer-height, 100dvh)); }
+  #viewer { height: var(--viewer-height, 100dvh); }
 }
-#viewer[open] { display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
+#viewer[open] { display: block; }
 #viewer::backdrop { background: #101311; }
 .viewer-top, .viewer-actions { align-items: center; gap: 12px; padding: 12px clamp(14px, 3vw, 40px); }
-.viewer-top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, max-content) auto; }
+.viewer-top, .viewer-footer { position: absolute; z-index: 1; background: #101311e6; }
+.viewer-top { inset: var(--safe-top) var(--safe-right) auto var(--safe-left); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, max-content) auto; }
+.viewer-footer { inset: auto var(--safe-right) var(--safe-bottom) var(--safe-left); }
 .viewer-title { font-size: 16px; font-weight: 650; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .viewer-nav { display: flex; align-items: center; min-width: 0; }
 .viewer-position { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.stage { position: relative; min-height: 0; display: grid; place-items: center; overflow: hidden; touch-action: none; user-select: none; -webkit-touch-callout: none; }
+.stage { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; touch-action: none; user-select: none; -webkit-touch-callout: none; }
+.stage:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .stage img { position: absolute; top: 50%; left: 50%; display: block; transform: translate(-50%, -50%); cursor: zoom-in; }
 .stage.is-zoomed img { cursor: grab; }
 .stage.is-zoomed img:active { cursor: grabbing; }

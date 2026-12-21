@@ -125,7 +125,7 @@
   </dialog>
 
   <dialog id="viewer" aria-labelledby="photo-name">
-    <div class="viewer-top">
+    <div class="viewer-top" id="viewer-top">
       <h2 id="photo-name" class="viewer-title"></h2>
       <div class="viewer-nav" role="group" aria-label="切换照片">
         <button class="icon-button nav-step" id="previous" type="button" aria-label="上一张">‹</button>
@@ -134,11 +134,11 @@
       </div>
       <button class="icon-button close" id="close-viewer" type="button" aria-label="关闭预览" autofocus>×</button>
     </div>
-    <div class="stage" id="stage">
+    <div class="stage" id="stage" tabindex="0" role="button" aria-label="隐藏预览控件">
       <img id="large-photo" alt="" draggable="false" hidden>
       <p id="photo-error" class="notice" hidden>这张照片无法预览，可以下载原图。</p>
     </div>
-    <footer class="viewer-footer">
+    <footer class="viewer-footer" id="viewer-footer">
       <div id="viewer-stars" class="photo-ratings" role="group" aria-label="评分"></div>
       <p id="viewer-rating-error" class="rating-error" role="alert" hidden></p>
       <div class="viewer-actions">

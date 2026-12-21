@@ -10,6 +10,7 @@ import static android.provider.DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREA
 import static android.provider.DocumentsContract.Document.MIME_TYPE_DIR;
 
 import android.content.ContentResolver;
+import android.content.Context;
 import android.content.UriPermission;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -18,11 +19,15 @@ import android.graphics.ImageDecoder;
 import android.graphics.Matrix;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
 import android.provider.DocumentsContract;
 
 import androidx.exifinterface.media.ExifInterface;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -78,6 +83,35 @@ final class AlbumMedia {
             if (rows != null && rows.moveToFirst() && !rows.isNull(0)) return rows.getString(0);
         }
         return "新相册";
+    }
+
+    static String folderAccessPath(Context context, Uri folder) {
+        Uri document = directory(folder);
+        String id = DocumentsContract.getDocumentId(document);
+        if ("com.android.providers.downloads.documents".equals(document.getAuthority()) && id.startsWith("raw:/")) {
+            return id.substring("raw:".length());
+        }
+        if ("com.android.externalstorage.documents".equals(document.getAuthority())) {
+            int separator = id.indexOf(':');
+            if (separator >= 0) {
+                File root = storageRoot(context, id.substring(0, separator));
+                if (root != null) return new File(root, id.substring(separator + 1)).getPath();
+            }
+        }
+        return document.toString();
+    }
+
+    private static File storageRoot(Context context, String volumeId) {
+        if ("primary".equals(volumeId)) return Environment.getExternalStorageDirectory();
+        StorageManager manager = context.getSystemService(StorageManager.class);
+        if (manager == null) return null;
+        for (StorageVolume volume : manager.getStorageVolumes()) {
+            if (volumeId.equalsIgnoreCase(volume.getUuid())) {
+                if (Build.VERSION.SDK_INT >= 30) return volume.getDirectory();
+                return new File("/storage", volume.getUuid());
+            }
+        }
+        return null;
     }
 
     static List<Photo> scan(ContentResolver resolver, Uri folder) throws IOException {

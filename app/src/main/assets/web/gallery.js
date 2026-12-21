@@ -20,6 +20,9 @@ const cartAll = byId('cart-all');
 const cartClear = byId('cart-clear');
 const cartDownload = byId('cart-download');
 const viewer = byId('viewer');
+const stage = byId('stage');
+const viewerTop = byId('viewer-top');
+const viewerFooter = byId('viewer-footer');
 const visualViewport = window.visualViewport;
 const large = byId('large-photo');
 const previous = byId('previous');
@@ -58,8 +61,8 @@ let revision = '';
 let refreshing = false;
 let archive = null;
 
-const resetPhotoView = attachPhotoGestures(byId('stage'), large, byId('viewer-zoom'),
-  offset => renderPhoto(current + offset));
+const resetPhotoView = attachPhotoGestures(stage, large, byId('viewer-zoom'),
+  offset => renderPhoto(current + offset), () => showViewerControls(viewerTop.hidden));
 const photoObserver = new IntersectionObserver(entries => {
   if (!album.hidden && entries.some(entry => entry.isIntersecting)) appendBatch();
 }, { rootMargin: '0px 0px 640px 0px' });
@@ -483,9 +486,16 @@ function showCart(button) {
 function openViewer(index, tile, scope = items) {
   opener = tile;
   viewerItems = scope;
+  showViewerControls(true);
   renderPhoto(index);
   viewer.showModal();
   fitViewerToViewport();
+}
+
+function showViewerControls(visible) {
+  viewerTop.hidden = viewerFooter.hidden = !visible;
+  stage.setAttribute('aria-label', visible ? '隐藏预览控件' : '显示预览控件');
+  if (!visible) stage.focus({ preventScroll: true });
 }
 
 function fitViewerToViewport() {
@@ -539,6 +549,16 @@ viewer.addEventListener('keydown', event => {
     event.preventDefault();
     renderPhoto(current + (event.key === 'ArrowLeft' ? -1 : 1));
   }
+});
+
+stage.addEventListener('click', event => {
+  // Keyboard and assistive technology activate the stage without a pointer sequence.
+  if (event.detail === 0) showViewerControls(viewerTop.hidden);
+});
+stage.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  event.preventDefault();
+  if (!event.repeat) stage.click();
 });
 
 selectCurrent.addEventListener('click', () => togglePhoto(viewerItems[current].id));

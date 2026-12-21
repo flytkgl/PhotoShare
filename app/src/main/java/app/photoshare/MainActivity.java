@@ -49,6 +49,7 @@ import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
 
 import java.util.UUID;
+import java.util.function.IntConsumer;
 
 public final class MainActivity extends Activity {
     private static final int FOLDER_REQUEST = 1;
@@ -80,6 +81,7 @@ public final class MainActivity extends Activity {
     private NfcShare nfcShare;
     private boolean nfcReadObserved;
     private AlbumWorkbench workbench;
+    private UpdateDialog updates;
 
     private final BroadcastReceiver nfcChanged = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -107,6 +109,7 @@ public final class MainActivity extends Activity {
         nfcShare = new NfcShare(this);
         CameraProfile.load(this);
         workbench = new AlbumWorkbench(this, store, saved);
+        updates = new UpdateDialog(this);
         if (saved != null) {
             editId = saved.getString("editId");
             createChild = saved.getBoolean("createChild");
@@ -148,6 +151,7 @@ public final class MainActivity extends Activity {
     @Override protected void onPostResume() {
         super.onPostResume();
         resumed = true;
+        updates.resume();
         showShareIfReady();
         updateNfcShare();
         updateShareScreen();
@@ -157,6 +161,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() {
         resumed = false;
+        updates.pause();
         nfcReadObserved = false;
         nfcShare.stop();
         super.onPause();
@@ -183,6 +188,7 @@ public final class MainActivity extends Activity {
         if (enlargedQr != null) enlargedQr.dismiss();
         if (shareDialog != null) shareDialog.dismiss();
         workbench.destroy();
+        updates.destroy();
         super.onDestroy();
     }
 
@@ -226,6 +232,12 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         brand.addView(title, weighted(8));
         brand.addView(compactButton("＋ 新建相册", true, v -> chooseFolder(null)));
+        TextView menu = compactButton("⋯", false, v -> showMenu(v, new String[]{"检查更新"}, ignored -> updates.show()));
+        menu.setTextSize(21);
+        menu.setContentDescription("首页菜单");
+        LinearLayout.LayoutParams menuSize = new LinearLayout.LayoutParams(dp(44), -2);
+        menuSize.setMarginStart(dp(4));
+        brand.addView(menu, menuSize);
         content.addView(brand);
 
         var albums = store.all();
@@ -356,6 +368,13 @@ public final class MainActivity extends Activity {
     void showAlbumMenu(View anchor, Runnable edit, String secondaryLabel, Runnable secondary) {
         String[] labels = secondaryLabel == null
                 ? new String[]{"编辑相册"} : new String[]{"编辑相册", secondaryLabel};
+        showMenu(anchor, labels, index -> {
+            if (index == 0) edit.run();
+            else secondary.run();
+        });
+    }
+
+    private void showMenu(View anchor, String[] labels, IntConsumer select) {
         ListPopupWindow popup = new ListPopupWindow(this);
         popup.setAnchorView(anchor);
         popup.setDropDownGravity(Gravity.END);
@@ -374,8 +393,7 @@ public final class MainActivity extends Activity {
         });
         popup.setOnItemClickListener((list, row, position, id) -> {
             popup.dismiss();
-            if (position == 0) edit.run();
-            else secondary.run();
+            select.accept(position);
         });
         popup.show();
     }

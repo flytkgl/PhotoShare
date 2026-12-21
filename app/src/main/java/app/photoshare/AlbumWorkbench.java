@@ -16,8 +16,6 @@ import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -26,6 +24,10 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.exifinterface.media.ExifInterface;
 
 import com.davemorrissey.labs.subscaleview.ImageSource;
@@ -658,6 +660,7 @@ final class AlbumWorkbench {
         private final AlbumStore.Album album;
         private final List<Photo> photos;
         private final TextView delete;
+        private WindowInsetsControllerCompat systemBars;
         private PhotoZoomView image;
         private int index;
 
@@ -695,15 +698,10 @@ final class AlbumWorkbench {
             layout.addView(toolbar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
             layout.addView(footer, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
             padControls(0, 0, 0, 0);
-            layout.setOnApplyWindowInsetsListener((view, insets) -> {
-                if (Build.VERSION.SDK_INT >= 30) {
-                    var safe = insets.getInsets(WindowInsets.Type.displayCutout() | WindowInsets.Type.captionBar());
-                    padControls(safe.left, safe.top, safe.right, safe.bottom);
-                } else if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
-                    var cutout = insets.getDisplayCutout();
-                    padControls(cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
-                            cutout.getSafeInsetRight(), cutout.getSafeInsetBottom());
-                }
+            ViewCompat.setOnApplyWindowInsetsListener(layout, (view, insets) -> {
+                var safe = insets.getInsetsIgnoringVisibility(
+                        WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.systemBars());
+                padControls(safe.left, safe.top, safe.right, safe.bottom);
                 return insets;
             });
 
@@ -717,9 +715,19 @@ final class AlbumWorkbench {
             });
             photoDialog = dialog;
             dialog.show();
-            enterFullscreen(dialog.getWindow());
+            systemBars = configurePreviewWindow(dialog.getWindow());
+            setControlsVisible(true);
+            ViewCompat.requestApplyInsets(layout);
             updateShareScreen();
             loadPhoto();
+        }
+
+        private void setControlsVisible(boolean visible) {
+            toolbar.setVisibility(visible ? View.VISIBLE : View.GONE);
+            footer.setVisibility(visible ? View.VISIBLE : View.GONE);
+            int bars = WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.navigationBars();
+            if (visible) systemBars.show(bars);
+            else systemBars.hide(bars);
         }
 
         private void padControls(int left, int top, int right, int bottom) {
@@ -761,9 +769,7 @@ final class AlbumWorkbench {
 
             PhotoZoomView page = new PhotoZoomView(activity, this::turnPage);
             page.setOnClickListener(v -> {
-                int visibility = toolbar.isShown() ? View.GONE : View.VISIBLE;
-                toolbar.setVisibility(visibility);
-                footer.setVisibility(visibility);
+                setControlsVisible(toolbar.getVisibility() != View.VISIBLE);
                 describePhoto(page, photo);
             });
             describePhoto(page, photo);
@@ -885,27 +891,19 @@ final class AlbumWorkbench {
         }
     }
 
-    @SuppressWarnings("deprecation")
-    private void enterFullscreen(Window window) {
+    private WindowInsetsControllerCompat configurePreviewWindow(Window window) {
         window.setLayout(-1, -1);
         if (Build.VERSION.SDK_INT >= 28) {
             var params = window.getAttributes();
             params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             window.setAttributes(params);
         }
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false);
-            WindowInsetsController controller = window.getInsetsController();
-            if (controller != null) {
-                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                controller.hide(WindowInsets.Type.systemBars());
-            }
-        } else {
-            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
-        }
+        WindowCompat.setDecorFitsSystemWindows(window, false);
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
+        controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        controller.setAppearanceLightStatusBars(false);
+        controller.setAppearanceLightNavigationBars(false);
+        return controller;
     }
 
     private void confirmDelete(AlbumStore.Album album, Photo photo, Dialog viewer, View button) {
@@ -944,9 +942,13 @@ final class AlbumWorkbench {
         Map<String, Photo> available = new HashMap<>();
         for (Photo photo : folder.photos()) available.put(photo.key(), photo);
         int count = Math.min(delivery.size(), deliveryLimit);
-        for (int index = 0; index < count; index++) {
+        List<Photo> previewPhotos = new ArrayList<>();
+        for (int index = 0; index < delivery.size(); index++) {
             DeliveryStore.Item item = delivery.get(index);
             Photo photo = available.get(item.photoKey());
+            int previewIndex = previewPhotos.size();
+            if (photo != null) previewPhotos.add(photo);
+            if (index >= count) continue;
             LinearLayout card = activity.card();
             LinearLayout line = activity.row();
             line.addView(thumbnail(photo, generation), new LinearLayout.LayoutParams(activity.dp(68), activity.dp(68)));
@@ -964,7 +966,7 @@ final class AlbumWorkbench {
                 line.addView(activity.text("›", 21, MUTED, false));
                 card.setFocusable(true);
                 card.setContentDescription("预览 " + item.name() + "，" + details);
-                card.setOnClickListener(v -> new Preview(album, Collections.singletonList(photo), 0, false).show());
+                card.setOnClickListener(v -> new Preview(album, previewPhotos, previewIndex, false).show());
             }
             card.addView(line);
             activity.add(screen, card, 9);

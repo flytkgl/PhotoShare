@@ -49,6 +49,12 @@
               <option value="4">4 星</option>
               <option value="5">5 星</option>
             </select>
+            <label class="sr-only" for="format-filter">按格式筛选</label>
+            <select id="format-filter" class="button">
+              <option value="all">全部格式</option>
+              <option value="RAW">RAW</option>
+              <option value="JPG">JPG</option>
+            </select>
             <button id="add-rated" type="button" class="button" hidden>加入筛选结果</button>
           </div>
           <button id="open-cart" class="button" type="button" aria-haspopup="dialog">
@@ -144,6 +150,7 @@
       <div class="viewer-actions">
         <button type="button" class="button plain zoom-toggle" id="viewer-zoom" title="以 100% 显示预览图" disabled>100%</button>
         <button type="button" class="button" id="select-current">加入清单</button>
+        <a id="raw-original" class="button" download hidden>下载 RAW</a>
         <a id="original" class="button primary" download>下载原图</a>
       </div>
     </footer>

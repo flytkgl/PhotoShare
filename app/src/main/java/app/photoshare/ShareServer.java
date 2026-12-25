@@ -162,8 +162,8 @@ final class ShareServer extends NanoHTTPD {
             if (parts[0].equals("download-status")) return downloadStatus(parts[1]);
             Photo photo = photos.snapshot().photos().get(photoId(parts[1]));
             if (photo == null) return message(NOT_FOUND, "照片已从相册移除。");
-            if (parts[0].equals("thumb")) return preview(photo, THUMBNAIL_EDGE);
-            if (parts[0].equals("preview")) return preview(photo, PREVIEW_EDGE);
+            if (parts[0].equals("thumb")) return preview(photo.previewSource(), THUMBNAIL_EDGE);
+            if (parts[0].equals("preview")) return preview(photo.previewSource(), PREVIEW_EDGE);
             if (parts[0].equals("original")) return original(photo);
         }
         return message(NOT_FOUND, "找不到此页面。");
@@ -217,10 +217,17 @@ final class ShareServer extends NanoHTTPD {
         LivePhotos.Snapshot snapshot = photos.snapshot();
         if (Integer.toString(snapshot.revision()).equals(knownRevision)) return message(NO_CONTENT, "");
         JSONArray images = new JSONArray();
+        Map<String, Integer> pairedIds = new HashMap<>();
         for (Map.Entry<Integer, Photo> entry : snapshot.photos().entrySet()) {
             Photo photo = entry.getValue();
-            images.put(new JSONObject().put("id", entry.getKey()).put("name", photo.name())
-                    .put("date", photo.date()).put("size", photo.size()));
+            if (photo.partner() != null) pairedIds.put(photo.key(), entry.getKey());
+        }
+        for (Map.Entry<Integer, Photo> entry : snapshot.photos().entrySet()) {
+            Photo photo = entry.getValue();
+            JSONObject item = new JSONObject().put("id", entry.getKey()).put("name", photo.name())
+                    .put("date", photo.date()).put("size", photo.size()).put("format", photo.format().name());
+            if (photo.partner() != null) item.put("partner", pairedIds.get(photo.partner().key()));
+            images.put(item);
         }
         String json = new JSONObject().put("name", albumName).put("revision", snapshot.revision()).put("photos", images).toString();
         return newFixedLengthResponse(OK, "application/json; charset=utf-8", json);

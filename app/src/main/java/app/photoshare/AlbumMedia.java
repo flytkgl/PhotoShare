@@ -136,7 +136,7 @@ final class AlbumMedia {
         }
         photos.sort(Comparator.comparingLong(Photo::date).reversed()
                 .thenComparing(Photo::name, String.CASE_INSENSITIVE_ORDER));
-        return photos;
+        return Photo.pair(photos);
     }
 
     static boolean delete(ContentResolver resolver, Uri folder, Photo photo) throws IOException {

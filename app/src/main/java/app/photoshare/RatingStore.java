@@ -53,10 +53,23 @@ final class RatingStore extends SQLiteOpenHelper {
     private synchronized void write(String album, Photo photo, int stars) {
         if (stars < 0 || stars > 5) throw new IllegalArgumentException("Invalid star rating");
         PhotoRatings.Snapshot current = read(album);
-        if (current.stars(photo) == stars) return;
-        String key = photo.ratingKey();
+        if (current.values().getOrDefault(photo.ratingKey(), 0) == stars
+                && (photo.partner() == null || current.values().getOrDefault(photo.partner().ratingKey(), 0) == stars)) return;
         SQLiteDatabase db = getWritableDatabase();
         Map<String, Integer> values = new HashMap<>(current.values());
+        db.beginTransaction();
+        try {
+            saveRating(db, values, album, photo.ratingKey(), stars);
+            if (photo.partner() != null) saveRating(db, values, album, photo.partner().ratingKey(), stars);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        albums.put(album, new PhotoRatings.Snapshot(current.revision() + 1, Collections.unmodifiableMap(values)));
+        AlbumSignals.rated(album);
+    }
+
+    private static void saveRating(SQLiteDatabase db, Map<String, Integer> values, String album, String key, int stars) {
         if (stars == 0) {
             db.delete("rating", "album=? AND photo=?", new String[]{album, key});
             values.remove(key);
@@ -68,7 +81,5 @@ final class RatingStore extends SQLiteOpenHelper {
             db.replaceOrThrow("rating", null, row);
             values.put(key, stars);
         }
-        albums.put(album, new PhotoRatings.Snapshot(current.revision() + 1, Collections.unmodifiableMap(values)));
-        AlbumSignals.rated(album);
     }
 }

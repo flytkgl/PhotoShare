@@ -32,6 +32,7 @@ const selected = new Set();
 const tiles = new Map();
 const photoIndexes = new Map();
 const ratingFilter = byId('rating-filter');
+const formatFilter = byId('format-filter');
 const ratingDialog = byId('rate-photo');
 const addRated = byId('add-rated');
 const ratingWrites = new Set();
@@ -41,6 +42,7 @@ const cartStorageKey = `photoshare.cart:${location.pathname}`;
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
 
 let items = [];
+let captures = [];
 let filteredItems = [];
 let viewerItems = [];
 let photoRatings = {};
@@ -95,6 +97,13 @@ function applyAlbum(data, initial) {
   items = data.photos;
   photoIndexes.clear();
   items.forEach((photo, index) => photoIndexes.set(photo.id, index));
+  // Keep the cart and download endpoints file-based. Only the gallery combines a pair.
+  captures = [];
+  for (const photo of items) {
+    const partner = items[photoIndexes.get(photo.partner)];
+    if (photo.format === 'RAW' && partner) continue;
+    captures.push(partner ? { ...photo, raw: partner } : photo);
+  }
   byId('album-title').textContent = data.name;
   document.title = `${data.name} · 近享相册`;
   byId('rating-tools').hidden = items.length === 0;
@@ -109,19 +118,30 @@ function starsFor(photo) {
   return photoRatings[photo.id] ?? 0;
 }
 
-function renderGallery(limit) {
+function hasFilter() {
+  return ratingFilter.value !== '-1' || formatFilter.value !== 'all';
+}
+
+function matchingPhotos() {
   const stars = Number(ratingFilter.value);
-  filteredItems = stars < 0 ? items : items.filter(photo => starsFor(photo) === stars);
+  const format = formatFilter.value;
+  const source = format === 'all' ? captures : items;
+  return source.filter(photo => (format === 'all' || photo.format === format)
+    && (stars < 0 || starsFor(photo) === stars));
+}
+
+function renderGallery(limit) {
+  filteredItems = matchingPhotos();
   tiles.clear();
   photos.replaceChildren();
   lastGroup = null;
   lastDate = '';
   rendered = 0;
-  byId('album-count').textContent = stars < 0 ? `${items.length} 张照片`
-    : `符合筛选 ${filteredItems.length} / ${items.length} 张`;
+  byId('album-count').textContent = hasFilter() ? `符合筛选 ${filteredItems.length} / ${captures.length} 张`
+    : `${captures.length} 张照片`;
   const empty = byId('empty');
   empty.hidden = filteredItems.length > 0;
-  empty.textContent = stars < 0 ? '这个文件夹里没有照片。' : '这个星级下还没有照片。';
+  empty.textContent = hasFilter() ? '没有符合筛选条件的照片。' : '这个文件夹里没有照片。';
   updateCart();
   appendBatch(limit);
 }
@@ -162,8 +182,7 @@ async function refreshRatings() {
 }
 
 function updateRatingViews() {
-  const filter = Number(ratingFilter.value);
-  const matches = filter < 0 ? items : items.filter(photo => starsFor(photo) === filter);
+  const matches = matchingPhotos();
   if (matches.length !== filteredItems.length || matches.some((photo, index) => photo !== filteredItems[index])) {
     renderGallery(Math.max(PHOTO_BATCH_SIZE, rendered));
   } else {
@@ -239,13 +258,18 @@ function tileFor(item, index) {
   preview.setAttribute('aria-label', `预览 ${item.name}`);
   preview.title = item.name;
   preview.append(thumbnail(item));
+  if (item.raw || item.format === 'RAW' || item.partner != null) {
+    const label = document.createElement('span');
+    label.className = 'format-badge';
+    label.textContent = item.raw ? 'RAW+JPG' : item.format;
+    preview.append(label);
+  }
   preview.addEventListener('click', () => openViewer(index, preview, filteredItems));
 
   const toggle = document.createElement('button');
   toggle.type = 'button';
   toggle.className = 'tile-toggle';
-  toggle.setAttribute('aria-label', `加入清单 ${item.name}`);
-  toggle.addEventListener('click', () => togglePhoto(item.id));
+  toggle.addEventListener('click', () => togglePhoto(item));
   const rating = document.createElement('button');
   rating.type = 'button';
   rating.className = 'tile-rating';
@@ -253,8 +277,8 @@ function tileFor(item, index) {
   rating.append(document.createElement('span'));
   rating.addEventListener('click', () => showRatingDialog(item, rating));
   tile.append(preview, toggle, rating);
-  tiles.set(item.id, { toggle, rating });
-  updateTile(item.id, toggle);
+  tiles.set(item.id, { item, toggle, rating });
+  updateTile(item, toggle);
   updateRatingBadge(item, rating);
   return tile;
 }
@@ -288,6 +312,10 @@ function createRatingControls(element, getPhoto, feedback) {
   }
 }
 
+function ratingOwner(photo) {
+  return photo.format === 'RAW' && photo.partner != null ? photo.partner : photo.id;
+}
+
 function updateRatingControls(element, photo) {
   if (!photo) return;
   const currentStars = starsFor(photo);
@@ -297,14 +325,14 @@ function updateRatingControls(element, photo) {
     button.textContent = value === 0 ? '×' : filled ? '★' : '☆';
     button.classList.toggle('is-filled', filled);
     button.setAttribute('aria-pressed', String(value === currentStars));
-    button.disabled = ratingWrites.has(photo.id) || (value === 0 && currentStars === 0);
+    button.disabled = ratingWrites.has(ratingOwner(photo)) || (value === 0 && currentStars === 0);
   }
 }
 
 async function ratePhoto(photo, stars, feedback) {
-  if (!photo || ratingWrites.has(photo.id)) return;
+  if (!photo || ratingWrites.has(ratingOwner(photo))) return;
   feedback.hidden = true;
-  ratingWrites.add(photo.id);
+  ratingWrites.add(ratingOwner(photo));
   updateRatingControls(byId('tile-stars'), ratingPhoto);
   updateRatingControls(byId('viewer-stars'), viewerItems[current]);
   try {
@@ -318,8 +346,11 @@ async function ratePhoto(photo, stars, feedback) {
     }
     ratingRead++;
     ratingRevision = '';
-    if (stars === 0) delete photoRatings[photo.id];
-    else photoRatings[photo.id] = stars;
+    for (const id of [photo.id, photo.partner]) {
+      if (id == null) continue;
+      if (stars === 0) delete photoRatings[id];
+      else photoRatings[id] = stars;
+    }
     updateRatingViews();
     byId('ratings-announcement').textContent = stars ? `${photo.name} 已评为 ${stars} 星` : `${photo.name} 已清除星级`;
     if (ratingDialog.open && ratingPhoto === photo) ratingDialog.close();
@@ -328,7 +359,7 @@ async function ratePhoto(photo, stars, feedback) {
     feedback.textContent = '暂时无法保存星级，请重试。';
     feedback.hidden = false;
   } finally {
-    ratingWrites.delete(photo.id);
+    ratingWrites.delete(ratingOwner(photo));
     updateRatingControls(byId('tile-stars'), ratingPhoto);
     updateRatingControls(byId('viewer-stars'), viewerItems[current]);
   }
@@ -367,7 +398,7 @@ function changeCart(change) {
   change();
   saveCart();
   updateCart();
-  byId('cart-status').textContent = `下载清单中有 ${selected.size} 张照片`;
+  byId('cart-status').textContent = `下载清单中有 ${selected.size} 个文件`;
 }
 
 function pruneCart() {
@@ -384,17 +415,32 @@ function saveCart() {
   }
 }
 
-function togglePhoto(id) {
+function fullySelected(photo) {
+  return selected.has(photo.id) && (!photo.raw || selected.has(photo.raw.id));
+}
+
+function addPhoto(photo) {
+  selected.add(photo.id);
+  if (photo.raw) selected.add(photo.raw.id);
+}
+
+function togglePhoto(photo) {
   changeCart(() => {
-    if (selected.has(id)) selected.delete(id);
-    else selected.add(id);
+    if (fullySelected(photo)) {
+      selected.delete(photo.id);
+      if (photo.raw) selected.delete(photo.raw.id);
+    } else addPhoto(photo);
   });
 }
 
-function updateTile(id, toggle) {
-  const added = selected.has(id);
-  toggle.setAttribute('aria-pressed', String(added));
-  toggle.title = added ? '从下载清单移除' : '加入下载清单';
+function updateTile(photo, toggle) {
+  const added = fullySelected(photo);
+  const partial = photo.raw && !added && (selected.has(photo.id) || selected.has(photo.raw.id));
+  toggle.setAttribute('aria-pressed', partial ? 'mixed' : String(added));
+  if (partial) toggle.title = '补齐 RAW 和 JPG';
+  else if (added) toggle.title = '从下载清单移除';
+  else toggle.title = photo.raw ? '将 RAW 和 JPG 一起加入清单' : '加入下载清单';
+  toggle.setAttribute('aria-label', `${toggle.title} ${photo.name}`);
 }
 
 function updateCart() {
@@ -402,28 +448,30 @@ function updateCart() {
   const badge = byId('cart-badge');
   badge.textContent = count;
   badge.hidden = count === 0;
-  byId('dock-count').textContent = `${count} 张`;
+  byId('dock-count').textContent = `${count} 个文件`;
   renderDownload();
-  for (const [id, tile] of tiles) updateTile(id, tile.toggle);
-  addRated.hidden = ratingFilter.value === '-1' || filteredItems.length === 0;
-  addRated.disabled = !filteredItems.some(photo => !selected.has(photo.id));
+  for (const tile of tiles.values()) updateTile(tile.item, tile.toggle);
+  addRated.hidden = !hasFilter() || filteredItems.length === 0;
+  addRated.disabled = filteredItems.every(fullySelected);
   updateViewerAction();
   if (cart.open) renderCart();
 }
 
 function updateViewerAction() {
   if (current >= 0) {
-    const added = selected.has(viewerItems[current].id);
+    const photo = viewerItems[current];
+    const added = fullySelected(photo);
     selectCurrent.classList.toggle('is-added', added);
-    selectCurrent.textContent = added ? '移出清单' : '加入清单';
+    selectCurrent.textContent = photo.raw ? (added ? '移出两份' : '加入两份') : (added ? '移出清单' : '加入清单');
   }
 }
 
 function renderCart() {
   const count = selected.size;
-  byId('cart-count').textContent = `${count} 张照片`;
+  byId('cart-count').textContent = `${count} 个文件`;
   byId('cart-empty').hidden = count > 0;
-  cartAll.disabled = count === items.length;
+  cartAll.textContent = hasFilter() ? '加入筛选结果' : '加入全部';
+  cartAll.disabled = filteredItems.every(fullySelected);
   cartClear.disabled = count === 0;
   cartMore.hidden = count <= cartLimit;
 
@@ -513,10 +561,19 @@ function renderPhoto(index) {
   current = index;
   const photo = viewerItems[index];
   byId('photo-position').textContent = `${index + 1} / ${viewerItems.length}`;
-  byId('photo-name').textContent = photo.name;
+  const rawPreview = photo.format === 'RAW' && photo.partner != null;
+  const filename = photo.raw ? `RAW+JPG · ${photo.name}` : photo.name;
+  byId('photo-name').textContent = rawPreview ? `${filename} · JPG 预览` : filename;
   const original = byId('original');
   original.href = `original/${photo.id}`;
   original.download = photo.name;
+  original.textContent = photo.raw ? '下载 JPG' : photo.format === 'RAW' ? '下载 RAW' : '下载原图';
+  const raw = byId('raw-original');
+  raw.hidden = !photo.raw;
+  if (photo.raw) {
+    raw.href = `original/${photo.raw.id}`;
+    raw.download = photo.raw.name;
+  }
   resetPhotoView();
   large.alt = photo.name;
   large.src = `preview/${photo.id}`;
@@ -561,7 +618,7 @@ stage.addEventListener('keydown', event => {
   if (!event.repeat) stage.click();
 });
 
-selectCurrent.addEventListener('click', () => togglePhoto(viewerItems[current].id));
+selectCurrent.addEventListener('click', () => togglePhoto(viewerItems[current]));
 byId('close-viewer').addEventListener('click', () => viewer.close());
 visualViewport?.addEventListener('resize', fitViewerToViewport);
 visualViewport?.addEventListener('scroll', fitViewerToViewport);
@@ -577,9 +634,7 @@ cart.addEventListener('close', () => {
   cartOpener = null;
 });
 cartAll.addEventListener('click', () => {
-  changeCart(() => {
-    for (const photo of items) selected.add(photo.id);
-  });
+  changeCart(() => filteredItems.forEach(addPhoto));
   cartDownload.focus({ preventScroll: true });
 });
 cartClear.addEventListener('click', () => {
@@ -593,10 +648,9 @@ cartMore.addEventListener('click', () => {
   cartItems.children[first].querySelector('button').focus();
 });
 ratingFilter.addEventListener('change', () => renderGallery(PHOTO_BATCH_SIZE));
+formatFilter.addEventListener('change', () => renderGallery(PHOTO_BATCH_SIZE));
 addRated.addEventListener('click', () => {
-  changeCart(() => {
-    for (const photo of filteredItems) selected.add(photo.id);
-  });
+  changeCart(() => filteredItems.forEach(addPhoto));
   announce(`已将筛选出的 ${filteredItems.length} 张照片加入清单。`);
 });
 createRatingControls(byId('tile-stars'), () => ratingPhoto, byId('rating-error'));
@@ -678,14 +732,14 @@ async function pollDownload(current) {
       if (archive !== current || !current.active) return;
       current.lastSeen = Date.now();
       if (result.state === 'sent') {
-        finishDownload(`已发送 ${result.total} 张照片`, '请到浏览器的下载列表查看 ZIP。');
+        finishDownload(`已发送 ${result.total} 个文件`, '请到浏览器的下载列表查看 ZIP。');
       } else if (result.state === 'failed') {
         finishDownload('ZIP 下载中断', '请确认 Wi-Fi 和分享仍在运行，再重试下载。');
       } else {
         const data = result.bytes > 0 ? ` · 已处理 ${formatArchiveBytes(result.bytes)}` : '';
         Object.assign(current, {
           title: result.packed === result.total ? '正在结束 ZIP 传输…' : '正在打包并下载…',
-          detail: `已打包 ${result.packed} / ${result.total} 张${data}`,
+          detail: `已打包 ${result.packed} / ${result.total} 个文件${data}`,
           packed: result.packed,
           total: result.total
         });
@@ -718,7 +772,7 @@ function downloadCart() {
   const current = archive = {
     id, total: selected.size, active: true, lastSeen: Date.now(), packed: null,
     title: '正在准备 ZIP…',
-    detail: `共 ${selected.size} 张照片，大相册可能需要一些时间。`
+    detail: `共 ${selected.size} 个文件，大相册可能需要一些时间。`
   };
   renderDownload();
   const form = byId('download-form');

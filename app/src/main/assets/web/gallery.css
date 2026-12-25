@@ -72,6 +72,8 @@ h1 { font-size: clamp(28px, 4.7vw, 50px); line-height: 1.15; font-weight: 700; l
 .thumbnail img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .thumbnail .album-icon { filter: saturate(.2); opacity: .62; }
 .tile-preview:hover img { filter: brightness(.88); }
+.format-badge { position: absolute; inset: 5px auto auto 5px; padding: 3px 5px; border-radius: 5px; color: var(--text); background: #151917df; font-size: 10px; font-weight: 650; pointer-events: none; }
+.tile-toggle[aria-pressed="mixed"]::before { content: "−"; color: var(--accent); border-color: var(--accent); }
 .tile-toggle { position: absolute; inset: 0 0 auto auto; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 9px; background: transparent; cursor: pointer; }
 .tile-toggle:focus-visible { outline-offset: -3px; }
 .tile-toggle::before { content: "+"; display: grid; place-items: center; width: 25px; height: 25px; border: 1px solid #ffffffb3; border-radius: 50%; background: #151917dc; color: white; font-size: 17px; line-height: 1; }
@@ -206,7 +208,9 @@ body.has-download-feedback .toast { bottom: calc(142px + var(--safe-bottom)); }
   .album-header { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; padding-block: 9px 8px; }
   .album-intro h1 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: clamp(20px, 5.5vw, 26px); }
   .album-count { font-size: 12px; }
-  .album-actions, .rating-tools { gap: 5px; }
+  .album-actions { gap: 5px; }
+  .rating-tools { display: contents; }
+  #add-rated { order: 1; }
   .album-actions .button { padding-inline: 7px; gap: 4px; font-size: 13px; }
   #open-cart { margin-inline-start: auto; }
   .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
@@ -216,6 +220,7 @@ body.has-download-feedback .toast { bottom: calc(142px + var(--safe-bottom)); }
   .dock-inner .button { flex: 1; min-width: 0; padding-inline: 8px; white-space: normal; text-align: center; }
   .viewer-top, .viewer-actions { gap: 4px; padding: 4px 9px; }
   .viewer-actions .button { padding-inline: 8px; }
+  .viewer-actions:has(#raw-original:not([hidden])) .button { font-size: 13px; padding-inline: 5px; }
 }
 
 @media (max-width: 640px), (hover: none) and (max-height: 480px) {

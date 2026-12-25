@@ -245,6 +245,7 @@ public final class ShareService extends Service {
                         RatingStore.get(ShareService.this).forAlbum(album.id()));
                 candidate.start(10_000);
                 ShareServer opened = candidate;
+                int count = Photo.captureCount(photos);
                 main.post(() -> {
                     if (closed) {
                         opened.stop();
@@ -254,7 +255,7 @@ public final class ShareService extends Service {
                     address = bindAddress;
                     port = opened.getListeningPort();
                     if (keepAwake == null) keepAwake = new LanKeepAwake(ShareService.this, address, "Share");
-                    states.put(album.id(), new State(album.name(), opened.link(), photos.size(), null));
+                    states.put(album.id(), new State(album.name(), opened.link(), count, null));
                     sessionsChanged();
                     refresh();
                     main.postDelayed(networkCheck, NETWORK_CHECK_INTERVAL);
@@ -278,12 +279,13 @@ public final class ShareService extends Service {
                 try {
                     List<Photo> updated = AlbumMedia.scan(getContentResolver(), album.folder());
                     boolean changed = running.refresh(updated);
+                    int count = changed ? Photo.captureCount(updated) : 0;
                     main.post(() -> {
                         if (closed) return;
                         refreshing = false;
                         if (changed) {
                             State before = state(album.id());
-                            states.put(album.id(), new State(before.name(), before.url(), updated.size(), null));
+                            states.put(album.id(), new State(before.name(), before.url(), count, null));
                             notifyObservers();
                         }
                         if (refreshRequested) {

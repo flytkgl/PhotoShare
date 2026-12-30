@@ -5,6 +5,8 @@ import static app.photoshare.MainActivity.*;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.InsetDrawable;
 import android.net.Uri;
@@ -20,6 +22,7 @@ import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -39,15 +42,95 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 final class AlbumWorkbench {
+    private static final int BADGE = 0xe00c0e11;
     private enum Tab { SHOOT, REVIEW, DELIVERED }
+    private static final String[] EDIT_FILTERS={"全部修图","已修","未修","已撤回","失败"};
+    private int editFilter;
+    private EditStore.AlbumEdits edits=EditStore.EMPTY;
+    private TextView renderStatus;
+    private String editLabel(Photo source) {
+        EditStore.Edit edit=edits.edit(source);
+        if (edit == null || (!edit.pending() && !edit.failed() && edit.output() == null)) return "";
+        if(!edit.pending()&&!edit.failed()&&edits.image(source)==null)return "成片缺失";
+        return edit.badge();
+    }
+    private boolean matchesEdit(Photo source){
+        EditStore.Edit edit=edits.edit(source);
+        return switch(editFilter){
+            case 1 -> edit!=null && edits.image(source)!=null;
+            case 2 -> edit==null || (!edit.pending() && !edit.failed() && edits.image(source)==null);
+            case 3 -> edit!=null && !edit.visible() && edits.image(source)!=null;
+            case 4 -> edit!=null && edit.failed();
+            default -> true;
+        };
+    }
+    private void showEditProgress(LinearLayout screen,AlbumStore.Album album){
+        renderStatus=null;
+        int errors=0,waiting=0;
+        String reason="";
+        for(EditStore.Edit e:edits.edits().values()){
+            if(e.pending())waiting++;
+            if(e.failed()){errors++;reason=e.error();}
+        }
+        if(errors+waiting==0)return;
+        LinearLayout line=activity.row();
+        String run=EditService.progress(album.id());
+        String caption=waiting>0?"生成成片中 · "+(run==null?waiting+" 张待处理":run):
+                errors+" 张生成失败 · "+reason;
+        renderStatus=activity.text(caption,13,waiting>0?MUTED:ERROR,false);
+        renderStatus.setMaxLines(2);
+        line.addView(renderStatus,activity.weighted(0));
+        if(run==null){
+            boolean retry=waiting==0;
+            line.addView(activity.compactButton(retry?"重试失败项":"继续生成",false,v->{
+                v.setEnabled(false);
+                work.execute(()->{
+                    if(retry)EditStore.get(activity).retry(album);
+                    activity.runOnUiThread(()->{
+                        if(activity.isDestroyed())return;
+                        try{ EditService.start(activity); }
+                        catch(RuntimeException error){activity.toast("任务已暂停，请重新打开相册");}
+                        refresh();
+                    });
+                });
+            }));
+        }
+        activity.add(screen,line,4);
+    }
+    private void changePublication(AlbumStore.Album album, Photo source, Dialog viewer) {
+        EditStore.Edit edit = edits.edit(source);
+        if (edit == null || edit.pending() || edit.output() == null) return;
+        boolean publish = !edit.visible();
+        String action = publish ? "重新发布" : "撤回";
+        new AlertDialog.Builder(activity).setTitle(action + "成片？")
+                .setMessage(publish ? "网页将重新显示手机里保存的这张成片。"
+                        : "网页将下架这张成片。原片继续分享，手机保留成片和调整参数。")
+                .setNegativeButton("取消", null).setPositiveButton(action, (dialog, k) -> {
+                    viewer.dismiss();
+                    work.execute(() -> {
+                        boolean changed;
+                        try {
+                            changed = EditStore.get(activity).setPublished(album, source, edit, publish);
+                        } catch (RuntimeException failure) {
+                            activity.runOnUiThread(() -> activity.toast("无法更新发布状态，请重试"));
+                            return;
+                        }
+                        if (changed) AlbumSignals.folderChanged(album.folder());
+                        activity.runOnUiThread(() -> activity.toast(changed ? "已" + action + "成片" : "照片状态已更新，请重试"));
+                    });
+                }).show();
+    }
     private record FolderState(String path, boolean writable, List<Photo> photos, int captures, String error) {}
     private record ThumbKey(String photo, long date, long bytes) {}
     private static final int PHOTO_PAGE = 36;
@@ -67,7 +150,8 @@ final class AlbumWorkbench {
     private String id;
     private Tab tab = Tab.SHOOT;
     private FolderState folder;
-    private List<DeliveryStore.Item> delivery = Collections.emptyList();
+    private final Set<String> expandedDeliveries = new HashSet<>();
+    private List<DeliveryStore.Group> delivery = Collections.emptyList();
     private boolean deliveryError;
     private int photoLimit = PHOTO_PAGE;
     private int ratingFilter = -1;
@@ -80,6 +164,7 @@ final class AlbumWorkbench {
     private boolean cameraRequested;
     private Dialog photoDialog;
     private Runnable updatePreviewRating;
+    private Runnable updatePreviewEdit;
     private ReviewGrid reviewGrid;
 
     private final Runnable cameraChanged = this::cameraUpdated;
@@ -92,8 +177,12 @@ final class AlbumWorkbench {
             id = saved.getString("workspaceAlbum");
             tab = Tab.valueOf(saved.getString("workspaceTab", Tab.SHOOT.name()));
             photoLimit = saved.getInt("workspacePhotoLimit", PHOTO_PAGE);
+            deliveryLimit = saved.getInt("deliveryLimit", DELIVERY_PAGE);
+            List<String> expanded = saved.getStringArrayList("expandedDeliveries");
+            if (expanded != null) expandedDeliveries.addAll(expanded);
             ratingFilter = saved.getInt("workspaceRatingFilter", -1);
             formatFilter = saved.getInt("workspaceFormatFilter", 0);
+            editFilter=saved.getInt("editFilter");
         }
     }
 
@@ -103,8 +192,11 @@ final class AlbumWorkbench {
         bundle.putString("workspaceAlbum", id);
         bundle.putString("workspaceTab", tab.name());
         bundle.putInt("workspacePhotoLimit", photoLimit);
+        bundle.putInt("deliveryLimit", deliveryLimit);
+        bundle.putStringArrayList("expandedDeliveries", new ArrayList<>(expandedDeliveries));
         bundle.putInt("workspaceRatingFilter", ratingFilter);
         bundle.putInt("workspaceFormatFilter", formatFilter);
+        bundle.putInt("editFilter",editFilter);
     }
 
     void start() {
@@ -137,8 +229,11 @@ final class AlbumWorkbench {
         photoLimit = PHOTO_PAGE;
         ratingFilter = -1;
         formatFilter = 0;
+        edits=EditStore.EMPTY;
+        editFilter=0;
         ratings = NO_RATINGS;
         deliveryLimit = DELIVERY_PAGE;
+        expandedDeliveries.clear();
         loadGeneration++;
         renderGeneration++;
         if (listening) refresh();
@@ -147,6 +242,12 @@ final class AlbumWorkbench {
     private void filesChanged(AlbumSignals.Change change) {
         AlbumStore.Album album = store.find(id);
         if (album == null) return;
+        if(id.equals(change.editingAlbum())){
+            String count=EditService.progress(id);
+            if(count==null || renderStatus==null)refresh();
+            else renderStatus.setText("正在生成成片  ·  "+count);
+            return;
+        }
         if (id.equals(change.ratedAlbum())) work.execute(() -> loadRatings(album.id()));
         if (id.equals(change.deliveredAlbum()) || AlbumMedia.folderIdentity(album.folder()).equals(change.folder())) refresh();
     }
@@ -162,30 +263,36 @@ final class AlbumWorkbench {
         int request = ++loadGeneration;
         work.execute(() -> {
             FolderState details;
+            EditStore.AlbumEdits loaded=EditStore.EMPTY;
             try {
                 var resolver = activity.getContentResolver();
                 List<Photo> files = AlbumMedia.scan(resolver, album.folder());
+                loaded=EditStore.get(activity).snapshot(resolver,album,files);
                 details = new FolderState(AlbumMedia.folderAccessPath(activity, album.folder()),
                         AlbumMedia.hasWriteGrant(resolver, album.folder()), files, Photo.captureCount(files), null);
             } catch (IOException | RuntimeException inaccessible) {
                 details = new FolderState(null, false, Collections.emptyList(), 0, "无法读取文件夹，请重新选择或授权。");
             }
-            List<DeliveryStore.Item> history;
+            List<DeliveryStore.Group> history;
             boolean failed;
             try {
-                history = DeliveryStore.get(activity).list(album.id());
+                history = DeliveryStore.get(activity).list(album.id(), details.photos(), loaded.images());
                 failed = false;
             } catch (RuntimeException unavailable) {
                 history = Collections.emptyList();
                 failed = true;
             }
             FolderState newFolder = details;
-            List<DeliveryStore.Item> newHistory = history;
+            EditStore.AlbumEdits retouched=loaded;
+            List<DeliveryStore.Group> newHistory = history;
             boolean error = failed;
             PhotoRatings.Snapshot newRatings = readRatings(album.id());
             activity.runOnUiThread(() -> {
                 if (!listening || request != loadGeneration || activity.isDestroyed()) return;
                 folder = newFolder;
+                boolean editChanged = !edits.edits().equals(retouched.edits());
+                edits=retouched;
+                if (editChanged && updatePreviewEdit != null) updatePreviewEdit.run();
                 delivery = newHistory;
                 deliveryError = error;
                 if (newRatings != null && newRatings.revision() >= ratings.revision()) ratings = newRatings;
@@ -238,10 +345,7 @@ final class AlbumWorkbench {
         ShareService.State share = ShareService.state(album.id());
 
         LinearLayout toolbar = activity.row();
-        TextView back = activity.compactButton("‹", false, v -> activity.openAlbum(null));
-        back.setTextSize(23);
-        back.setContentDescription("返回相册");
-        toolbar.addView(back, new LinearLayout.LayoutParams(activity.dp(44), -2));
+        toolbar.addView(backButton("返回相册", v -> activity.openAlbum(null)));
         int width = activity.getResources().getConfiguration().screenWidthDp;
         TextView name = activity.text(album.name(), width < 360 ? 19 : 21, TEXT, true);
         name.setSingleLine();
@@ -253,10 +357,9 @@ final class AlbumWorkbench {
         LinearLayout.LayoutParams spaced = new LinearLayout.LayoutParams(-2, -2);
         spaced.leftMargin = activity.dp(5);
         toolbar.addView(shareButton, spaced);
-        TextView more = activity.compactButton("⋯", false, v -> activity.showAlbumMenu(v,
+        TextView more = activity.toolButton("⋯", "相册选项", v -> activity.showAlbumMenu(v,
                 () -> activity.editAlbum(album), tab == Tab.REVIEW ? "刷新照片" : null, this::refresh));
         more.setTextSize(21);
-        more.setContentDescription("相册选项");
         LinearLayout.LayoutParams morePosition = new LinearLayout.LayoutParams(activity.dp(44), -2);
         morePosition.leftMargin = activity.dp(4);
         toolbar.addView(more, morePosition);
@@ -271,7 +374,10 @@ final class AlbumWorkbench {
                 ? Integer.toString(camera.received()) : null);
         addTab(tabs, Tab.REVIEW, "选片", folder == null ? null : Integer.toString(folder.captures()));
         addTab(tabs, Tab.DELIVERED, "已交付", folder == null ? null : Integer.toString(delivery.size()));
-        activity.add(screen, tabs, 7);
+        activity.add(screen, tabs, 4);
+        View divider = new View(activity);
+        divider.setBackgroundColor(LINE);
+        screen.addView(divider, new LinearLayout.LayoutParams(-1, activity.dp(1)));
         switch (tab) {
             case SHOOT -> showCamera(screen, album, camera);
             case REVIEW -> showPhotos(screen, album, generation);
@@ -289,15 +395,33 @@ final class AlbumWorkbench {
         }
     }
 
+    private View backButton(String description, View.OnClickListener action) {
+        Glyph back = new Glyph(activity, 18, TEXT);
+        back.setPadding(activity.dp(11), 0, activity.dp(11), 0);
+        back.setContentDescription(description);
+        back.setFocusable(true);
+        back.setBackgroundResource(android.R.drawable.list_selector_background);
+        back.setOnClickListener(action);
+        back.setLayoutParams(new LinearLayout.LayoutParams(activity.dp(44), activity.dp(44)));
+        return back;
+    }
+
     private void addTab(LinearLayout group, Tab value, String label, String count) {
+        boolean selected = value == tab;
         String title = count == null ? label : label + " " + count;
-        TextView button = activity.compactButton(title, value == tab, v -> {
+        TextView button = activity.toolButton(title, title, v -> {
             tab = value;
             activity.renderFromTop();
         });
-        button.setPadding(activity.dp(5), 0, activity.dp(5), 0);
-        button.setSelected(value == tab);
-        group.addView(button, activity.weighted(group.getChildCount() == 0 ? 0 : 4));
+        button.setTextSize(15);
+        button.setTextColor(selected ? ACCENT : MUTED);
+        button.setSelected(selected);
+        GradientDrawable indicator = activity.shape(selected ? ACCENT : Color.TRANSPARENT, 0, 3);
+        indicator.setSize(activity.dp(19), activity.dp(4));
+        button.setCompoundDrawablesWithIntrinsicBounds(null, null, null, indicator);
+        button.setPadding(0, activity.dp(6), 0, activity.dp(2));
+        button.setMinHeight(activity.dp(48));
+        group.addView(button, activity.weighted(0));
     }
 
     private void showCamera(LinearLayout screen, AlbumStore.Album album, CameraService.State camera) {
@@ -326,7 +450,7 @@ final class AlbumWorkbench {
             AlbumStore.Album target = store.find(camera.album());
             status = target == null ? "其他相册正在收图" : "「" + target.name() + "」正在收图";
         }
-        activity.add(panel, activity.text(profile.name() + "  ·  " + status, 14, active || pending ? GREEN : MUTED, true), 7);
+        activity.add(panel, activity.text(profile.name() + "  ·  " + status, 14, active || pending ? ACCENT : MUTED, true), 7);
         if (pending) {
             activity.add(panel, activity.text("正在上传的照片会先存入原相册，随后切到这里。", 14, MUTED, false), 8);
         } else if (active && camera.pendingAlbum() != null) {
@@ -351,7 +475,7 @@ final class AlbumWorkbench {
         activity.add(panel, activity.text("开启被动模式，目标目录填 /，关闭相机的自动创建子目录。", 13, MUTED, false), 9);
 
         if (active && camera.last() != null) {
-            activity.add(panel, activity.text("最新收图  ·  " + camera.last(), 14, GREEN, true), 13);
+            activity.add(panel, activity.text("最新收图  ·  " + camera.last(), 14, ACCENT, true), 13);
         }
         LinearLayout actions = activity.row();
         actions.addView(activity.button("编辑相机", false, v -> editCamera(profile)), activity.weighted(0));
@@ -447,18 +571,21 @@ final class AlbumWorkbench {
             message(screen, folder == null ? "正在读取照片…" : folder.error() != null ? folder.error() : "文件夹里还没有照片。");
             return;
         }
+        showEditProgress(screen,album);
         LinearLayout filters = activity.row();
         filters.addView(filterButton("按星级筛选", RATING_FILTERS, ratingFilter + 1, which -> ratingFilter = which - 1));
-        TextView format = filterButton("按格式筛选", FORMAT_FILTERS, formatFilter, which -> formatFilter = which);
-        LinearLayout.LayoutParams formatSize = new LinearLayout.LayoutParams(-2, -2);
-        formatSize.setMarginStart(activity.dp(5));
-        filters.addView(format, formatSize);
+        filters.addView(filterButton("按格式筛选", FORMAT_FILTERS, formatFilter, which -> formatFilter = which));
+        filters.addView(filterButton("按修图状态筛选", EDIT_FILTERS, editFilter, which -> editFilter = which));
         List<Photo> filtered = filteredPhotos();
-        if (ratingFilter >= 0 || formatFilter != 0) {
-            TextView count = activity.text(filtered.size() + " 张照片", 13, MUTED, false);
-            filters.addView(count, activity.weighted(10));
+        LinearLayout tools = activity.row();
+        HorizontalScrollView scroller = new HorizontalScrollView(activity);
+        scroller.setHorizontalScrollBarEnabled(false);
+        scroller.addView(filters);
+        tools.addView(scroller, activity.weighted(0));
+        if (ratingFilter >= 0 || formatFilter != 0 || editFilter != 0) {
+            tools.addView(activity.text(filtered.size() + " 张", 12, MUTED, false));
         }
-        activity.add(screen, filters, 4);
+        activity.add(screen, tools, 4);
         if (filtered.isEmpty()) {
             message(screen, "没有符合筛选条件的照片。");
             return;
@@ -478,14 +605,22 @@ final class AlbumWorkbench {
                             photoLimit = PHOTO_PAGE;
                             activity.renderFromTop();
                         }).setNegativeButton("关闭", null).show());
+        boolean active = current != 0;
+        button.setTextColor(active ? ACCENT : TEXT);
+        button.setTextSize(13);
+        button.setSelected(active);
+        button.setBackground(new InsetDrawable(activity.buttonBackground(active ? Editor.FADED : SURFACE,
+                active ? 0xff437762 : Color.TRANSPARENT, 17), 0, activity.dp(5), activity.dp(5), activity.dp(5)));
+        button.setPadding(activity.dp(10), 0, activity.dp(15), 0);
         button.setContentDescription(title + "，当前" + choices[current]);
         return button;
     }
 
     private List<Photo> filteredPhotos() {
-        if (ratingFilter < 0 && formatFilter == 0 && folder.captures() == folder.photos().size()) return folder.photos();
+        if (editFilter==0 && ratingFilter < 0 && formatFilter == 0 && folder.captures() == folder.photos().size()) return folder.photos();
         List<Photo> matches = new ArrayList<>();
         for (Photo photo : folder.photos()) {
+            if(!matchesEdit(photo))continue;
             if (formatFilter == 0 && photo.pairedRaw()) continue;
             if (formatFilter == 1 && photo.format() != PhotoNames.Format.RAW) continue;
             if (formatFilter == 2 && photo.format() != PhotoNames.Format.JPG) continue;
@@ -561,7 +696,7 @@ final class AlbumWorkbench {
             }
             for (int row = from; row < to; row++) {
                 if (row < loadedFrom || row >= loadedTo) {
-                    for (ReviewTile tile : rows.get(row)) loadThumbnail(tile.photo(), generation, tile.image());
+                    for (ReviewTile tile : rows.get(row)) loadThumbnail(reviewSource(tile.photo()), generation, tile.image());
                 }
             }
             loadedFrom = from;
@@ -588,7 +723,7 @@ final class AlbumWorkbench {
         if (photo.partner() != null || photo.format() == PhotoNames.Format.RAW) {
             String label = formatFilter == 0 && photo.partner() != null ? "RAW+JPG" : photo.format().name();
             TextView format = activity.text(label, 10, TEXT, true);
-            format.setBackground(activity.shape(0xdd151917, 0x55ffffff, 5));
+            format.setBackground(activity.shape(BADGE, 0x33ffffff, 5));
             format.setPadding(activity.dp(5), activity.dp(2), activity.dp(5), activity.dp(2));
             FrameLayout.LayoutParams tag = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
             tag.setMargins(activity.dp(4), activity.dp(4), 0, 0);
@@ -596,7 +731,7 @@ final class AlbumWorkbench {
         }
         TextView rating = activity.compactButton("", false, v -> chooseRating(album, photo));
         rating.setTextSize(12);
-        rating.setBackground(new InsetDrawable(rating.getBackground(), activity.dp(4), activity.dp(8),
+        rating.setBackground(new InsetDrawable(activity.buttonBackground(BADGE, 0x33ffffff, 7), activity.dp(4), activity.dp(8),
                 activity.dp(4), activity.dp(8)));
         rating.setPadding(0, 0, 0, 0);
         FrameLayout.LayoutParams badge = new FrameLayout.LayoutParams(activity.dp(44), activity.dp(44),
@@ -609,8 +744,18 @@ final class AlbumWorkbench {
         caption.setEllipsize(TextUtils.TruncateAt.END);
         activity.add(tile, caption, 2);
         tile.setFocusable(true);
-        tile.setContentDescription("预览 " + photo.name());
         tile.setOnClickListener(v -> new Preview(album, photos, index, true).show());
+        String status = editLabel(photo);
+        if (!status.isEmpty()) {
+            boolean failed = edits.edit(photo).failed();
+            TextView stamp = activity.text(status, 10, failed ? ERROR : ACCENT, true);
+            stamp.setBackground(activity.shape(failed ? BADGE : 0xed203933, 0, 5));
+            stamp.setPadding(activity.dp(4), activity.dp(2), activity.dp(4), activity.dp(2));
+            FrameLayout.LayoutParams corner = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
+            corner.setMargins(activity.dp(4), 0, 0, activity.dp(6));
+            cover.addView(stamp, corner);
+        }
+        tile.setContentDescription("预览 " + photo.name() + (status.isEmpty() ? "" : "，" + status));
         return new ReviewTile(photo, tile, image, rating);
     }
 
@@ -638,7 +783,7 @@ final class AlbumWorkbench {
 
     private FrameLayout thumbnailFrame(ImageView image) {
         FrameLayout cover = new FrameLayout(activity);
-        cover.setBackground(activity.shape(SURFACE, LINE, 9));
+        cover.setBackground(activity.shape(SURFACE, Color.TRANSPARENT, 7));
         cover.setClipToOutline(true);
         cover.addView(image, new FrameLayout.LayoutParams(-1, -1));
         return cover;
@@ -655,6 +800,11 @@ final class AlbumWorkbench {
         image.setTag(null);
         image.setImageResource(R.drawable.ic_album);
         image.setAlpha(.35f);
+    }
+
+    private Photo reviewSource(Photo source) {
+        Photo edited = edits.image(source);
+        return edited != null ? edited : source;
     }
 
     private void loadThumbnail(Photo file, int generation, ImageView image) {
@@ -687,6 +837,8 @@ final class AlbumWorkbench {
         private final TextView position = activity.text("", 12, MUTED, false);
         private final TextView status = activity.text("", 14, MUTED, false);
         private final TextView zoom;
+        private TextView editButton,version,withdrawButton;
+        private boolean polished;
         private final AlbumStore.Album album;
         private final List<Photo> photos;
         private final TextView delete;
@@ -699,23 +851,81 @@ final class AlbumWorkbench {
             this.album = album;
             this.photos = photos;
             this.index = index;
+            polished=allowDelete && edits.image(currentPhoto())!=null;
             merged = allowDelete && formatFilter == 0;
             zoom = activity.compactButton("100%", false, v -> image.toggleActualSize());
-            delete = allowDelete ? activity.compactButton("删除照片", false,
-                    this::chooseFileToDelete) : null;
+            delete = allowDelete ? activity.compactButton("删除", false,
+                    v -> chooseFilesToDelete()) : null;
         }
 
-        private void chooseFileToDelete(View button) {
+        private void chooseFilesToDelete() {
             Photo photo = currentPhoto();
-            if (!merged || photo.partner() == null) {
-                confirmDelete(album, photo, dialog, button);
+            if (!AlbumMedia.hasWriteGrant(activity.getContentResolver(), album.folder())) {
+                activity.toast("文件夹只读，请先重新授权写入权限。");
                 return;
             }
-            String[] names = {photo.name(), photo.partner().name()};
-            new AlertDialog.Builder(activity).setTitle("选择要删除的文件")
-                    .setItems(names, (choice, index) -> confirmDelete(album,
-                            index == 0 ? photo : photo.partner(), dialog, button))
-                    .setNegativeButton("取消", null).show();
+            EditStore.Edit edit = edits.edit(photo);
+            if (edit != null && edit.pending()) {
+                activity.toast("这张照片正在生成成片，请稍后再删除。");
+                return;
+            }
+            List<Photo> files = new ArrayList<>();
+            files.add(photo);
+            if (photo.partner() != null) files.add(photo.partner());
+            Photo output = edits.image(photo);
+            if (output != null) files.add(output);
+            String[] names = new String[files.size()];
+            boolean[] checked = new boolean[files.size()];
+            for (int i = 0; i < files.size(); i++) {
+                Photo file = files.get(i);
+                names[i] = file.finished() ? "成片 · " + file.name() : file.name();
+                checked[i] = true;
+            }
+            AlertDialog confirm = new AlertDialog.Builder(activity).setTitle("删除选中的文件？")
+                    .setMultiChoiceItems(names, checked, (choice, i, selected) -> {
+                        checked[i] = selected;
+                        boolean any = false;
+                        for (boolean on : checked) any |= on;
+                        ((AlertDialog) choice).getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(any);
+                    })
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("删除", (choice, which) -> {
+                        List<Photo> selected = new ArrayList<>();
+                        for (int i = 0; i < files.size(); i++) if (checked[i]) selected.add(files.get(i));
+                        if (output != null && selected.contains(photo.previewSource()) && !selected.contains(output)) {
+                            new AlertDialog.Builder(activity).setTitle("删除原片并保留成片？")
+                                    .setMessage("成片会保留在「" + EditStore.SUBDIR + "」文件夹，但会从网页下架，无法再从这张原片继续修图。")
+                                    .setNegativeButton("取消", null)
+                                    .setPositiveButton("删除原片", (d, n) -> deleteFiles(photo, selected)).show();
+                        } else deleteFiles(photo, selected);
+                    }).show();
+            confirm.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(ERROR);
+        }
+
+        private void deleteFiles(Photo source, List<Photo> selected) {
+            if (selected.isEmpty()) return;
+            delete.setEnabled(false);
+            work.execute(() -> {
+                List<String> failed = new ArrayList<>();
+                for (Photo file : selected) {
+                    try {
+                        boolean removed = file.finished()
+                                ? EditStore.get(activity).deleteOutput(activity.getContentResolver(), album, source, file)
+                                : AlbumMedia.delete(activity.getContentResolver(), album.folder(), file);
+                        if (removed) continue;
+                    } catch (IOException | RuntimeException unavailable) {
+                        // A document may have moved or been replaced since the dialog opened.
+                    }
+                    failed.add(file.finished() ? "成片" : file.name());
+                }
+                AlbumSignals.folderChanged(album.folder());
+                activity.runOnUiThread(() -> {
+                    if (activity.isDestroyed()) return;
+                    if (failed.size() == selected.size()) delete.setEnabled(true);
+                    else dialog.dismiss();
+                    if (!failed.isEmpty()) activity.toast("未能删除：" + String.join("、", failed));
+                });
+            });
         }
 
         void show() {
@@ -726,22 +936,41 @@ final class AlbumWorkbench {
 
             title.setSingleLine();
             title.setEllipsize(TextUtils.TruncateAt.END);
+            toolbar.addView(backButton("关闭预览", v -> dialog.dismiss()));
+            title.setTextSize(14);
             toolbar.addView(title, activity.weighted(0));
             if (photos.size() > 1) toolbar.addView(position);
-            TextView close = activity.compactButton("关闭", false, v -> dialog.dismiss());
-            LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(-2, -2);
-            end.setMarginStart(activity.dp(8));
-            toolbar.addView(close, end);
+            LinearLayout.LayoutParams zoomSize = new LinearLayout.LayoutParams(-2, -2);
+            zoomSize.setMarginStart(activity.dp(8));
+            toolbar.addView(zoom, zoomSize);
 
-            if (delete != null) addRatingControls();
-            LinearLayout actions = activity.row();
-            actions.addView(zoom, activity.weighted(0));
-            if (delete != null) actions.addView(delete, activity.weighted(4));
-            activity.add(footer, actions, 4);
-            toolbar.setBackgroundColor(0xe6101311);
-            footer.setBackgroundColor(0xe6101311);
+            if (delete != null) {
+                addRatingControls();
+                LinearLayout editRow=activity.row();
+                editButton=activity.compactButton("修图",true,v->{
+                    Photo master=currentPhoto().previewSource();
+                    if(folder==null || !folder.writable()){
+                        activity.toast("请先在编辑相册中重新授权可写文件夹");return;
+                    }
+                    if(master.format()==PhotoNames.Format.RAW){
+                        activity.toast("单独 RAW 请先转成 JPG 再修图，原片仍可下载");return;
+                    }
+                    dialog.dismiss();
+                    activity.startActivity(Editor.edit(activity,album,master));
+                });
+                version=activity.compactButton("",false,v->{polished=!polished;loadPhoto();});
+                withdrawButton=activity.compactButton("撤回成片",false,v->changePublication(album,currentPhoto(),dialog));
+                editRow.addView(editButton,activity.weighted(0));
+                editRow.addView(version,activity.weighted(4));
+                editRow.addView(withdrawButton,activity.weighted(4));
+                activity.add(footer,editRow,4);
+            }
+            toolbar.setBackgroundColor(0xec000000);
+            footer.setBackgroundColor(SURFACE);
             layout.addView(toolbar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
-            layout.addView(footer, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+            if (delete != null) {
+                layout.addView(footer, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+            }
             padControls(0, 0, 0, 0);
             ViewCompat.setOnApplyWindowInsetsListener(layout, (view, insets) -> {
                 var safe = insets.getInsetsIgnoringVisibility(
@@ -756,8 +985,13 @@ final class AlbumWorkbench {
                 if (photoDialog == dialog) {
                     photoDialog = null;
                     updatePreviewRating = null;
+                    updatePreviewEdit = null;
                 }
             });
+            if (delete != null) updatePreviewEdit = () -> {
+                polished = edits.image(currentPhoto()) != null;
+                loadPhoto();
+            };
             photoDialog = dialog;
             dialog.show();
             systemBars = configurePreviewWindow(dialog.getWindow());
@@ -788,6 +1022,7 @@ final class AlbumWorkbench {
             int next = index + offset;
             if (next < 0 || next >= photos.size() || (delete != null && !delete.isEnabled())) return;
             index = next;
+            polished=delete!=null && edits.image(currentPhoto())!=null;
             loadPhoto();
         }
 
@@ -804,8 +1039,21 @@ final class AlbumWorkbench {
         private void loadPhoto() {
             releaseImage();
             Photo photo = currentPhoto();
-            String filename = merged && photo.partner() != null ? "RAW+JPG · " + photo.name() : photo.name();
+            String filename = photo.finished() ? "成片 · " + photo.name() : merged && photo.partner() != null ? "RAW+JPG · " + photo.name() : photo.name();
             title.setText(photo.pairedRaw() ? filename + " · JPG 预览" : filename);
+            if(editButton!=null){
+                EditStore.Edit edit=edits.edit(photo);
+                Photo output=edits.image(photo);
+                if(output==null)polished=false;
+                editButton.setText(edit==null?"修图":"继续修图");
+                editButton.setEnabled(edit==null||!edit.pending());
+                version.setVisibility(output==null?View.GONE:View.VISIBLE);
+                version.setText(polished?"看原片":"看成片");
+                withdrawButton.setVisibility(edit!=null&&output!=null?View.VISIBLE:View.GONE);
+                withdrawButton.setText(edit!=null&&edit.visible()?"撤回成片":"重新发布");
+                withdrawButton.setEnabled(edit!=null&&!edit.pending());
+                if(edit!=null)title.setText((polished?"成片":"原片")+" · "+editLabel(photo)+" · "+filename);
+            }
             position.setText((index + 1) + " / " + photos.size());
             status.setText("正在打开照片…");
             status.setVisibility(View.VISIBLE);
@@ -821,7 +1069,7 @@ final class AlbumWorkbench {
             describePhoto(page, photo);
             image = page;
             canvas.addView(page, 0, new FrameLayout.LayoutParams(-1, -1));
-            loadImage(photo.previewSource(), page);
+            loadImage(polished && edits.image(photo)!=null?edits.image(photo):photo.previewSource(), page);
         }
 
         private void describePhoto(PhotoZoomView page, Photo photo) {
@@ -913,26 +1161,33 @@ final class AlbumWorkbench {
             List<TextView> stars = new ArrayList<>();
             for (int value = 1; value <= 5; value++) {
                 int score = value;
-                TextView star = activity.compactButton("☆", false, v -> setRating(album, currentPhoto(), score));
-                star.setPadding(0, 0, 0, 0);
-                star.setContentDescription("评为 " + score + " 星");
+                TextView star = activity.toolButton("☆", "评为 " + score + " 星", v -> setRating(album, currentPhoto(), score));
+                star.setTextSize(21);
                 stars.add(star);
-                row.addView(star, activity.weighted(value == 1 ? 0 : 4));
+                row.addView(star, activity.weighted(0));
             }
-            TextView clear = activity.compactButton("×", false, v -> setRating(album, currentPhoto(), 0));
-            clear.setPadding(0, 0, 0, 0);
-            clear.setContentDescription("清除星级");
-            row.addView(clear, activity.weighted(4));
+            TextView clear = activity.toolButton("×", "清除星级", v -> setRating(album, currentPhoto(), 0));
+            clear.setTextSize(21);
+            clear.setTextColor(MUTED);
+            row.addView(clear, activity.weighted(0));
+            delete.setTextSize(13);
+            delete.setPadding(0, 0, 0, 0);
+            delete.setTextColor(ERROR);
+            delete.setContentDescription("删除照片");
+            LinearLayout.LayoutParams deleteSize = new LinearLayout.LayoutParams(activity.dp(48), -2);
+            deleteSize.setMarginStart(activity.dp(4));
+            row.addView(delete, deleteSize);
             activity.add(footer, row, 0);
             updatePreviewRating = () -> {
                 int score = ratings.stars(currentPhoto());
                 for (int index = 0; index < stars.size(); index++) {
                     TextView star = stars.get(index);
                     star.setText(index < score ? "★" : "☆");
-                    star.setTextColor(index < score ? ACCENT : TEXT);
+                    star.setTextColor(index < score ? ACCENT : MUTED);
                     star.setSelected(index + 1 == score);
                 }
                 clear.setEnabled(score != 0);
+                clear.setAlpha(score == 0 ? .35f : 1f);
             };
         }
     }
@@ -952,75 +1207,100 @@ final class AlbumWorkbench {
         return controller;
     }
 
-    private void confirmDelete(AlbumStore.Album album, Photo photo, Dialog viewer, View button) {
-        if (!AlbumMedia.hasWriteGrant(activity.getContentResolver(), album.folder())) {
-            activity.toast("文件夹为只读，请编辑相册并重新选择文件夹以授权。");
-            return;
-        }
-        new AlertDialog.Builder(activity).setTitle("删除照片？")
-                .setMessage("「" + photo.name() + "」将从相册文件夹中删除。")
-                .setNegativeButton("取消", null).setPositiveButton("删除", (dialog, which) -> {
-                    button.setEnabled(false);
-                    work.execute(() -> {
-                        boolean removed;
-                        try { removed = AlbumMedia.delete(activity.getContentResolver(), album.folder(), photo); }
-                        catch (IOException | RuntimeException error) { removed = false; }
-                        if (removed) AlbumSignals.folderChanged(album.folder());
-                        boolean success = removed;
-                        activity.runOnUiThread(() -> {
-                            if (activity.isDestroyed()) return;
-                            if (success) viewer.dismiss();
-                            else {
-                                button.setEnabled(true);
-                                activity.toast("删除失败，请检查文件夹权限或刷新列表。");
-                            }
-                        });
-                    });
-                }).show();
-    }
-
     private void showDelivery(LinearLayout screen, AlbumStore.Album album, int generation) {
         if (folder == null || deliveryError || delivery.isEmpty()) {
             message(screen, folder == null ? "正在读取交付记录…" : deliveryError ? "无法读取交付记录。" : "还没有下载记录。访客下载原图或 ZIP 后，照片会出现在这里。");
             return;
         }
         DateFormat dates = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT);
-        Map<String, Photo> available = new HashMap<>();
-        for (Photo photo : folder.photos()) available.put(photo.key(), photo);
         int count = Math.min(delivery.size(), deliveryLimit);
-        List<Photo> previewPhotos = new ArrayList<>();
-        for (int index = 0; index < delivery.size(); index++) {
-            DeliveryStore.Item item = delivery.get(index);
-            Photo photo = available.get(item.photoKey());
-            int previewIndex = previewPhotos.size();
-            if (photo != null) previewPhotos.add(photo);
-            if (index >= count) continue;
-            LinearLayout card = activity.card();
-            LinearLayout line = activity.row();
-            line.addView(thumbnail(photo, generation), new LinearLayout.LayoutParams(activity.dp(68), activity.dp(68)));
-            LinearLayout info = activity.column();
-            TextView filename = activity.text(item.name(), 16, TEXT, true);
-            filename.setMaxLines(2);
-            filename.setEllipsize(TextUtils.TruncateAt.END);
-            activity.add(info, filename, 0);
-            String details = "下载 " + item.downloads() + " 次  ·  " + dates.format(new Date(item.lastSent()));
-            activity.add(info, activity.text(details, 13, MUTED, false), 4);
-            line.addView(info, activity.weighted(12));
-            if (photo == null) {
-                activity.add(info, activity.text("原文件不可用", 12, MUTED, false), 4);
-            } else {
-                line.addView(activity.text("›", 21, MUTED, false));
-                card.setFocusable(true);
-                card.setContentDescription("预览 " + item.name() + "，" + details);
-                card.setOnClickListener(v -> new Preview(album, previewPhotos, previewIndex, false).show());
+        List<Photo> previews = new ArrayList<>();
+        Map<String, Integer> positions = new HashMap<>();
+        for (DeliveryStore.Group group : delivery) {
+            for (DeliveryStore.Item item : group.files()) {
+                if (item.photo() == null) continue;
+                positions.put(item.photo().key(), previews.size());
+                previews.add(item.photo());
             }
-            card.addView(line);
+        }
+        for (DeliveryStore.Group group : delivery.subList(0, count)) {
+            LinearLayout card = activity.card();
+            card.setPadding(0, 0, 0, 0);
+            LinearLayout header = activity.row();
+            header.setPadding(activity.dp(12), activity.dp(10), activity.dp(10), activity.dp(10));
+            header.setBackgroundResource(android.R.drawable.list_selector_background);
+            header.addView(thumbnail(group.cover(), generation),
+                    new LinearLayout.LayoutParams(activity.dp(52), activity.dp(52)));
+            LinearLayout info = activity.column();
+            TextView title = activity.text(group.title(), 16, TEXT, true);
+            title.setMaxLines(1);
+            title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            activity.add(info, title, 0);
+            Set<String> formats = new LinkedHashSet<>();
+            for (DeliveryStore.Item item : group.files()) formats.add(item.format());
+            String summary = String.join(" + ", formats) + "  ·  " + dates.format(new Date(group.lastSent()));
+            activity.add(info, activity.text(summary, 12, MUTED, false), 4);
+            header.addView(info, activity.weighted(12));
+            View arrow = new Glyph(activity, 19, MUTED);
+            arrow.setPadding(activity.dp(7), 0, activity.dp(7), 0);
+            header.addView(arrow, new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32)));
+            card.addView(header);
+            LinearLayout files = activity.column();
+            activity.add(card, files, 0);
+            Runnable update = () -> {
+                boolean open = expandedDeliveries.contains(group.key());
+                header.setSelected(open);
+                header.setContentDescription(group.title() + "，" + summary + (open ? "，收起" : "，展开"));
+                arrow.setRotation(open ? -90 : 90);
+                title.setTextColor(open ? ACCENT : TEXT);
+                files.setVisibility(open ? View.VISIBLE : View.GONE);
+                if (!open || files.getChildCount() != 0) return;
+                for (DeliveryStore.Item item : group.files()) {
+                    View divider = new View(activity);
+                    divider.setBackgroundColor(LINE);
+                    files.addView(divider, new LinearLayout.LayoutParams(-1, activity.dp(1)));
+                    activity.add(files, deliveryFile(album, item, dates, previews, positions), 0);
+                }
+            };
+            header.setOnClickListener(v -> {
+                if (!expandedDeliveries.add(group.key())) expandedDeliveries.remove(group.key());
+                update.run();
+            });
+            update.run();
             activity.add(screen, card, 9);
         }
         if (count < delivery.size()) activity.add(screen, activity.button("查看更多记录", false, v -> {
             deliveryLimit += DELIVERY_PAGE;
             activity.render();
         }), 12);
+    }
+
+    private View deliveryFile(AlbumStore.Album album, DeliveryStore.Item item, DateFormat dates,
+                              List<Photo> previews, Map<String, Integer> positions) {
+        LinearLayout line = activity.row();
+        line.setPadding(activity.dp(12), activity.dp(10), activity.dp(12), activity.dp(10));
+        TextView format = activity.text(item.format(), 12, ACCENT, true);
+        format.setGravity(Gravity.CENTER);
+        format.setBackground(activity.shape(Editor.FADED, Color.TRANSPARENT, 6));
+        line.addView(format, new LinearLayout.LayoutParams(activity.dp(52), activity.dp(28)));
+        LinearLayout info = activity.column();
+        TextView name = activity.text(item.name(), 14, TEXT, false);
+        name.setMaxLines(1);
+        name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        activity.add(info, name, 0);
+        String details = "下载 " + item.downloads() + " 次  ·  " + dates.format(new Date(item.lastSent()));
+        activity.add(info, activity.text(details, 12, MUTED, false), 3);
+        line.addView(info, activity.weighted(12));
+        if (item.photo() == null) {
+            activity.add(info, activity.text("原文件不可用", 12, MUTED, false), 3);
+        } else {
+            line.addView(new Glyph(activity, 19, MUTED),
+                    new LinearLayout.LayoutParams(activity.dp(16), activity.dp(20)));
+            line.setContentDescription("预览 " + item.format() + " " + item.name() + "，" + details);
+            line.setBackgroundResource(android.R.drawable.list_selector_background);
+            line.setOnClickListener(v -> new Preview(album, previews, positions.get(item.photo().key()), false).show());
+        }
+        return line;
     }
 
     private Bitmap decode(Photo photo, int edge) {

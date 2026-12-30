@@ -1,0 +1,190 @@
+package app.photoshare;
+
+import android.content.*;
+import android.graphics.*;
+import android.net.Uri;
+import android.os.Build;
+import java.io.*;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
+
+final class Imaging {
+    static final ColorSpace SRGB=ColorSpace.get(ColorSpace.Named.SRGB);
+    private final ContentResolver resolver;
+    Imaging(ContentResolver r) { resolver=r; }
+
+    Bitmap decode(Uri uri,int longSide,long pixelLimit,boolean mutable) throws IOException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return decodeModern(uri,longSide,pixelLimit,mutable);
+        }
+        Bitmap decoded=AlbumMedia.decodeLegacy(resolver,uri,longSide,pixelLimit,mutable);
+        if(!mutable || decoded.isMutable()&&decoded.getConfig()==Bitmap.Config.ARGB_8888)return decoded;
+        try{return decoded.copy(Bitmap.Config.ARGB_8888,true);}
+        finally{decoded.recycle();}
+    }
+
+    @androidx.annotation.RequiresApi(28)
+    private Bitmap decodeModern(Uri uri,int longSide,long pixelLimit,boolean mutable) throws IOException {
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver,uri),(decoder,info,src)->{
+            int w=info.getSize().getWidth(), h=info.getSize().getHeight();
+            double f=Math.min(1,Math.min(longSide/(double)Math.max(w,h),Math.sqrt(pixelLimit/((double)w*h))));
+            if(f<1) decoder.setTargetSize(Math.max(1,(int)Math.round(w*f)), Math.max(1,(int)Math.round(h*f)));
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            decoder.setTargetColorSpace(SRGB);
+            decoder.setMutableRequired(mutable);
+        });
+    }
+    // Sample the input to the curves, including the current crop and earlier adjustments.
+    static int[][] histogram(Bitmap photo,Recipe settings){
+        Recipe.Frame f=new Recipe.Frame(settings,photo.getWidth(),photo.getHeight());
+        float factor=Math.min(1,420f/Math.max(f.rect.width(),f.rect.height()));
+        int w=Math.max(1,Math.round(f.rect.width()*factor)), h=Math.max(1,Math.round(f.rect.height()*factor));
+        Bitmap sample=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+        new Canvas(sample).drawBitmap(photo,f.map(photo,f.rect,new RectF(0,0,w,h)),new Paint(Paint.FILTER_BITMAP_FLAG));
+        if(settings.colorChanged())new Tone(settings).apply(sample,()->false);
+        int[] pixels=new int[w*h];
+        sample.getPixels(pixels,0,w,0,0,w,h);
+        sample.recycle();
+        int[][] bins=new int[Curves.NAMES.length][256];
+        for(int pixel:pixels){
+            int r=pixel>>16&255,g=pixel>>8&255,b=pixel&255;
+            bins[Curves.RED][r]++;
+            bins[Curves.GREEN][g]++;
+            bins[Curves.BLUE][b]++;
+            bins[Curves.RGB][r]++;bins[Curves.RGB][g]++;bins[Curves.RGB][b]++;
+            bins[Curves.LUMA][Curves.luma(r,g,b)]++;
+        }
+        return bins;
+    }
+    static int limit(int v) {return v<0?0:Math.min(v,255);}
+    // Per-channel curves plus luminance-based colour separation. All paths use the same tables.
+    static final class Tone {
+        final int[][] table=new int[3][256];
+        final int saturation,vibrance,cosine,sine;
+        final Curves.Map curves;
+        Tone(Recipe p) {
+            curves=p.curves.edited()?new Curves.Map(p.curves):null;
+            // exposure, contrast, highlights, shadows, temperature, saturation, tint, black level
+            int[][] looks={{0,0,0,0,0,0,0,0},{9,7,-22,27,-4,8,-2,1},
+                    {7,6,-14,19,32,8,2,2},{-2,18,-16,10,7,17,-4,3},
+                    {2,12,-32,7,16,-14,5,16},{1,12,-15,14,-28,-8,2,3},
+                    {2,26,-18,8,0,-100,0,3},{6,-12,-29,14,9,-24,8,20}};
+            int[] k=looks[p.look];
+            float mix=p.strength*.01f;
+            int[] t=p.tune;
+            double gain=Math.pow(2,(t[Recipe.EXPOSURE]+mix*k[0])/100.0);
+            double contrast=1+(t[Recipe.CONTRAST]+mix*k[1])*.008;
+            double highlights=t[Recipe.HIGHLIGHTS]+mix*k[2], shadows=t[Recipe.SHADOWS]+mix*k[3];
+            double temperature=t[Recipe.TEMPERATURE]+mix*k[4];
+            saturation=Math.round(256*(1+(t[Recipe.SATURATION]+mix*k[5])*.01f));
+            vibrance=t[Recipe.VIBRANCE];
+            double angle=Math.toRadians(t[Recipe.HUE]);
+            cosine=(int)Math.round(256*Math.cos(angle));
+            sine=(int)Math.round(256*Math.sin(angle)/Math.sqrt(3));
+            for(int i=0;i<256;i++) {
+                double x=i/255.0;
+                double y=x*gain;
+                y=(y-.46)*contrast+.46;
+                double mid=4*x*(1-x);
+                y+=mid*(shadows*(1-x)+highlights*x)*.0042;
+                // The center curve leaves both endpoints fixed. Whites and blacks act on opposite ends.
+                y+=t[Recipe.MIDTONES]*mid*mid*.00145;
+                y+=.0017*(t[Recipe.WHITES]*x*x*x+t[Recipe.BLACKS]*(1-x)*(1-x)*(1-x));
+                y+=k[7]*mix/255.0*(1-y);
+                double temp=temperature*(.25+.15*mid);
+                double tint=t[Recipe.TINT]*(.17+.12*mid);
+                double red=y*255+temp+tint, green=y*255-k[6]*mix-tint*.8, blue=y*255-temp+tint;
+                if(p.look==3) {
+                    red+=mix*(40*x-20);
+                    green+=mix*9*(1-x);
+                    blue+=mix*(20-40*x);
+                }
+                if(p.look==4) blue+=mix*(8-17*x);
+                table[0][i]=limit((int)Math.round(red));
+                table[1][i]=limit((int)Math.round(green));
+                table[2][i]=limit((int)Math.round(blue));
+            }
+        }
+        void apply(Bitmap b,BooleanSupplier stop) {
+            int w=b.getWidth(),h=b.getHeight();
+            int[] data=new int[w*Math.min(48,h)], rt=table[0],gt=table[1],bt=table[2];
+            for(int y=0;y<h;y+=48) {
+                if(stop.getAsBoolean()) throw new CancellationException();
+                int n=Math.min(48,h-y);
+                b.getPixels(data,0,w,0,y,w,n);
+                for(int i=0;i<n*w;i++){
+                    int v=data[i],r=rt[v>>16&255],g=gt[v>>8&255],blue=bt[v&255];
+                    if(saturation!=256 || vibrance!=0 || cosine!=256 || sine!=0) {
+                        int grey=(54*r+183*g+19*blue)>>8;
+                        int amount=saturation;
+                        if(vibrance!=0) {
+                            int chroma=Math.max(r,Math.max(g,blue))-Math.min(r,Math.min(g,blue));
+                            amount=Math.max(0,amount+vibrance*(255-chroma)/100);
+                        }
+                        int dr=r-grey,dg=g-grey,db=blue-grey;
+                        if(cosine!=256 || sine!=0) {
+                            // Rotate around the neutral axis, subtracting the change in luminance.
+                            int shift=(54*(blue-g)+183*(r-blue)+19*(g-r))>>8;
+                            dr=(cosine*dr+sine*(blue-g-shift)+128)>>8;
+                            dg=(cosine*dg+sine*(r-blue-shift)+128)>>8;
+                            db=(cosine*db+sine*(g-r-shift)+128)>>8;
+                        }
+                        r=limit(grey+((dr*amount+128)>>8));
+                        g=limit(grey+((dg*amount+128)>>8));
+                        blue=limit(grey+((db*amount+128)>>8));
+                    }
+                    if(curves!=null){
+                        r=curves.red[r];g=curves.green[g];blue=curves.blue[blue];
+                        if(curves.light!=null){
+                            int l=Curves.luma(r,g,blue);
+                            int offset=curves.light[l]-l;
+                            r=limit(r+offset);g=limit(g+offset);blue=limit(blue+offset);
+                        }
+                    }
+                    data[i]=(v&0xff000000)|(r<<16)|(g<<8)|blue;
+                }
+                b.setPixels(data,0,w,0,y,w,n);
+            }
+        }
+    }
+
+    boolean export(Uri uri,Recipe p,Bitmap logo,Uri target) throws IOException {
+        boolean transform=p.turns!=0||p.angle!=0||p.crop.width()<1||p.crop.height()<1;
+        long budget=Math.max(24L<<20,Runtime.getRuntime().maxMemory()-Math.max(72L<<20,
+                Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory())-(30L<<20));
+        Bitmap source=null,out=null;
+
+        try {
+            long maxPixels=Math.max(3000000,budget/(transform?9:5));
+            source=decode(uri,32000,maxPixels,true);
+            int sw=source.getWidth(),sh=source.getHeight();
+            boolean reduced=sw*(long)sh>=maxPixels-33000 || Math.max(sw,sh)>=32000;
+            if(transform) {
+                Recipe.Frame frame=new Recipe.Frame(p,sw,sh);
+                int w=Math.max(1,Math.round(frame.rect.width())),h=Math.max(1,Math.round(frame.rect.height()));
+                out=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+                Canvas c=new Canvas(out);
+                c.drawColor(Color.WHITE);
+                c.drawBitmap(source,frame.map(source,frame.rect,new RectF(0,0,w,h)),new Paint(Paint.FILTER_BITMAP_FLAG));
+                source.recycle();
+                source=null;
+            } else {
+                out=source;
+                source=null;
+            }
+            if(p.colorChanged()) new Tone(p).apply(out,()->false);
+            if(p.mark) {
+                if(!p.logo.isEmpty() && logo==null) throw new IOException("水印图片加载失败");
+                p.watermark(new Canvas(out),new RectF(0,0,out.getWidth(),out.getHeight()),logo);
+            }
+            try(OutputStream stream=resolver.openOutputStream(target,"w")) {
+                if(stream==null || !out.compress(Bitmap.CompressFormat.JPEG,96,stream))
+                    throw new IOException("成片写入失败");
+            }
+            return reduced;
+        } finally {
+            if(out!=null) out.recycle();
+            if(source!=null) source.recycle();
+        }
+    }
+}

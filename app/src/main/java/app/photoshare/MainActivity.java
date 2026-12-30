@@ -14,8 +14,10 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.nfc.NfcAdapter;
@@ -43,6 +45,8 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.core.graphics.ColorUtils;
+
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.WriterException;
 import com.google.zxing.common.BitMatrix;
@@ -55,14 +59,13 @@ public final class MainActivity extends Activity {
     private static final int FOLDER_REQUEST = 1;
     private static final int NOTIFICATION_REQUEST = 2;
     private static final int POWER_HELP_ID = View.generateViewId();
-    static final int BG = 0xff171a18;
-    static final int SURFACE = 0xff222723;
-    static final int LINE = 0xff3a433b;
-    static final int TEXT = 0xfff5f2e9;
-    static final int MUTED = 0xffbac3b8;
-    static final int ACCENT = 0xfff3cb99;
-    private static final int INK = 0xff262018;
-    static final int GREEN = 0xffb8d9af;
+    static final int BG = Editor.BG;
+    static final int SURFACE = Editor.PAPER;
+    static final int LINE = Editor.LINE;
+    static final int TEXT = Editor.TEXT;
+    static final int MUTED = Editor.SOFT;
+    static final int ACCENT = Editor.ACCENT;
+    private static final int INK = 0xff0c1815;
     static final int ERROR = 0xffffad9f;
 
     private AlbumStore store;
@@ -145,6 +148,13 @@ public final class MainActivity extends Activity {
         ShareService.observe(shareChanged);
         if (nfcShare.supported()) registerReceiver(nfcChanged, new IntentFilter(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED));
         workbench.start();
+        // Resume a confirmed batch after Android stopped the process or timed out a data-sync service.
+        new Thread(()->{
+            if(EditStore.get(this).pending(null))runOnUiThread(()->{
+                if(!isFinishing() && !isDestroyed())try{EditService.start(this);}
+                catch(RuntimeException unavailable){toast("生成任务暂停，请重新打开相册");}
+            });
+        },"edit-recovery").start();
         render();
     }
 
@@ -232,9 +242,8 @@ public final class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         brand.addView(title, weighted(8));
         brand.addView(compactButton("＋ 新建相册", true, v -> chooseFolder(null)));
-        TextView menu = compactButton("⋯", false, v -> showMenu(v, new String[]{"检查更新"}, ignored -> updates.show()));
+        TextView menu = toolButton("⋯", "首页菜单", v -> showMenu(v, new String[]{"检查更新"}, ignored -> updates.show()));
         menu.setTextSize(21);
-        menu.setContentDescription("首页菜单");
         LinearLayout.LayoutParams menuSize = new LinearLayout.LayoutParams(dp(44), -2);
         menuSize.setMarginStart(dp(4));
         brand.addView(menu, menuSize);
@@ -247,7 +256,7 @@ public final class MainActivity extends Activity {
             add(empty, text("选择一个照片文件夹。相册会读取其中的照片，并保留原文件。", 14, MUTED, false), 9);
             add(content, empty, 12);
         }
-        for (AlbumStore.Album album : albums) add(content, albumCard(album), 7);
+        for (AlbumStore.Album album : albums) add(content, albumCard(album), 10);
         scroll.post(() -> scroll.scrollTo(0, priorScroll));
     }
 
@@ -338,7 +347,7 @@ public final class MainActivity extends Activity {
     private View albumCard(AlbumStore.Album album) {
         ShareService.State share = ShareService.state(album.id());
         LinearLayout card = card();
-        card.setPadding(dp(11), dp(6), dp(6), dp(6));
+        card.setPadding(dp(14), dp(10), dp(8), dp(10));
         LinearLayout line = row();
         LinearLayout info = column();
         info.setGravity(Gravity.CENTER_VERTICAL);
@@ -350,15 +359,14 @@ public final class MainActivity extends Activity {
         String access = album.locked() ? "需密码访问" : "凭链接访问";
         String state = share.starting() ? "正在准备分享" : share.active() ? "分享中" : "";
         add(info, text(state.isEmpty() ? access : state + " · " + access, 12,
-                share.active() ? GREEN : MUTED, false), 3);
+                share.active() ? ACCENT : MUTED, false), 3);
         info.setFocusable(true);
         info.setOnClickListener(v -> openAlbum(album.id()));
         line.addView(info, weighted(0));
         String secondary = share.active() && !share.starting() ? "查看分享二维码" : null;
-        TextView more = compactButton("⋯", false, v ->
+        TextView more = toolButton("⋯", album.name() + "的相册选项", v ->
                 showAlbumMenu(v, () -> editAlbum(album), secondary, () -> sharing(album)));
         more.setTextSize(21);
-        more.setContentDescription(album.name() + "的相册选项");
         line.addView(more, new LinearLayout.LayoutParams(dp(44), -2));
         add(card, line, 0);
         if (share.error() != null) add(card, text(share.error(), 12, ERROR, false), 4);
@@ -696,6 +704,7 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     stopServices(album);
+                    EditStore.get(this).forget(album.id());
                     releaseUnused(album.folder());
                     openAlbum(null);
                 }).show();
@@ -749,12 +758,15 @@ public final class MainActivity extends Activity {
     }
 
     TextView button(String label, boolean primary, View.OnClickListener action) {
-        TextView button = text(label, 14, primary ? INK : TEXT, true);
+        int foreground = primary ? INK : TEXT;
+        TextView button = text(label, 14, foreground, true);
+        button.setTextColor(new ColorStateList(
+                new int[][] { {-android.R.attr.state_enabled}, {} },
+                new int[] { ColorUtils.setAlphaComponent(foreground, 128), foreground }));
         button.setGravity(Gravity.CENTER);
         button.setMinHeight(dp(48));
         button.setPadding(dp(14), dp(7), dp(14), dp(7));
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(primary ? 0x33272019 : 0x30ffffff),
-                shape(primary ? ACCENT : BG, primary ? ACCENT : LINE, 12), null));
+        button.setBackground(buttonBackground(primary ? ACCENT : 0xff262a31, Color.TRANSPARENT, 8));
         button.setFocusable(true);
         button.setOnClickListener(action);
         button.setAccessibilityDelegate(new View.AccessibilityDelegate() {
@@ -766,11 +778,26 @@ public final class MainActivity extends Activity {
         return button;
     }
 
+    RippleDrawable buttonBackground(int fill, int border, int radius) {
+        return new RippleDrawable(ColorStateList.valueOf(fill == ACCENT ? 0x33000000 : 0x24ffffff),
+                shape(fill, border, radius), null);
+    }
+
     TextView compactButton(String label, boolean primary, View.OnClickListener action) {
         TextView button = button(label, primary, action);
         button.setMinHeight(dp(44));
+        button.setBackground(new InsetDrawable(button.getBackground(), 0, dp(4), 0, dp(4)));
         button.setPadding(dp(8), dp(3), dp(8), dp(3));
         return button;
+    }
+
+    TextView toolButton(String label, String description, View.OnClickListener action) {
+        TextView tool = button(label, false, action);
+        tool.setMinHeight(dp(44));
+        tool.setContentDescription(description);
+        tool.setBackground(new RippleDrawable(ColorStateList.valueOf(0x24ffffff), null, shape(Color.WHITE, 0, 8)));
+        tool.setPadding(0, 0, 0, 0);
+        return tool;
     }
 
     int screenGutterDp() {
@@ -780,7 +807,7 @@ public final class MainActivity extends Activity {
     LinearLayout card() {
         LinearLayout view = column();
         view.setPadding(dp(16), dp(15), dp(16), dp(15));
-        view.setBackground(shape(SURFACE, LINE, 16));
+        view.setBackground(shape(SURFACE, Color.TRANSPARENT, 12));
         return view;
     }
 

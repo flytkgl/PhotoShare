@@ -234,7 +234,7 @@ public final class ShareService extends Service {
                 }
                 List<Photo> photos;
                 try {
-                    photos = AlbumMedia.scan(getContentResolver(), album.folder());
+                    photos = EditStore.shared(ShareService.this, album);
                 } catch (IOException | RuntimeException inaccessible) {
                     fail("无法读取文件夹。请编辑相册并重新选择文件夹。");
                     return;
@@ -277,7 +277,7 @@ public final class ShareService extends Service {
             worker.execute(() -> {
                 if (closed) return;
                 try {
-                    List<Photo> updated = AlbumMedia.scan(getContentResolver(), album.folder());
+                    List<Photo> updated = EditStore.shared(ShareService.this, album);
                     boolean changed = running.refresh(updated);
                     int count = changed ? Photo.captureCount(updated) : 0;
                     main.post(() -> {

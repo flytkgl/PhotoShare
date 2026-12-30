@@ -9,9 +9,12 @@ import java.util.Locale;
 import java.util.Map;
 
 record Photo(String key, String name, long date, long size, Opener original, Renderer preview,
-             PhotoNames.Format format, Photo partner) {
+             PhotoNames.Format format, Photo partner, String editedFrom) {
+    boolean finished() { return editedFrom != null; }
+    String sourceId() { return previewSource().ratingKey(); }
+
     Photo(String key, String name, long date, long size, Opener original, Renderer preview) {
-        this(key, name, date, size, original, preview, PhotoNames.format(name), null);
+        this(key, name, date, size, original, preview, PhotoNames.format(name), null, null);
     }
 
     // Both sides reference the original, unpaired files. Never link the wrappers back to each other.
@@ -38,7 +41,7 @@ record Photo(String key, String name, long date, long size, Opener original, Ren
             Photo jpg = jpgs.get(stem);
             if (raw == null || jpg == null) matched.add(file);
             else matched.add(new Photo(file.key, file.name, file.date, file.size, file.original, file.preview,
-                    file.format, file == raw ? jpg : raw));
+                    file.format, file == raw ? jpg : raw, null));
         }
         return matched;
     }
@@ -54,7 +57,7 @@ record Photo(String key, String name, long date, long size, Opener original, Ren
 
     static int captureCount(List<Photo> files) {
         int count = 0;
-        for (Photo photo : files) if (!photo.pairedRaw()) count++;
+        for (Photo photo : files) if (!photo.finished() && !photo.pairedRaw()) count++;
         return count;
     }
 
@@ -71,6 +74,7 @@ record Photo(String key, String name, long date, long size, Opener original, Ren
 
     interface Opener {
         InputStream open() throws IOException;
+        default boolean published() { return true; }
     }
 
     interface Renderer {

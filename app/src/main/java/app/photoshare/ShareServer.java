@@ -161,7 +161,7 @@ final class ShareServer extends NanoHTTPD {
         if (parts.length == 2) {
             if (parts[0].equals("download-status")) return downloadStatus(parts[1]);
             Photo photo = photos.snapshot().photos().get(photoId(parts[1]));
-            if (photo == null) return message(NOT_FOUND, "照片已从相册移除。");
+            if (photo == null || !photo.original().published()) return message(NOT_FOUND, "照片已从相册移除。");
             if (parts[0].equals("thumb")) return preview(photo.previewSource(), THUMBNAIL_EDGE);
             if (parts[0].equals("preview")) return preview(photo.previewSource(), PREVIEW_EDGE);
             if (parts[0].equals("original")) return original(photo);
@@ -217,16 +217,17 @@ final class ShareServer extends NanoHTTPD {
         LivePhotos.Snapshot snapshot = photos.snapshot();
         if (Integer.toString(snapshot.revision()).equals(knownRevision)) return message(NO_CONTENT, "");
         JSONArray images = new JSONArray();
-        Map<String, Integer> pairedIds = new HashMap<>();
+        Map<String, Integer> fileIds = new HashMap<>();
         for (Map.Entry<Integer, Photo> entry : snapshot.photos().entrySet()) {
             Photo photo = entry.getValue();
-            if (photo.partner() != null) pairedIds.put(photo.key(), entry.getKey());
+            fileIds.put(photo.key(), entry.getKey());
         }
         for (Map.Entry<Integer, Photo> entry : snapshot.photos().entrySet()) {
             Photo photo = entry.getValue();
             JSONObject item = new JSONObject().put("id", entry.getKey()).put("name", photo.name())
                     .put("date", photo.date()).put("size", photo.size()).put("format", photo.format().name());
-            if (photo.partner() != null) item.put("partner", pairedIds.get(photo.partner().key()));
+            if (photo.partner() != null) item.put("partner", fileIds.get(photo.partner().key()));
+            if (photo.finished()) item.put("editedFrom", fileIds.get(photo.editedFrom()));
             images.put(item);
         }
         String json = new JSONObject().put("name", albumName).put("revision", snapshot.revision()).put("photos", images).toString();
@@ -259,11 +260,19 @@ final class ShareServer extends NanoHTTPD {
         Map<String, String> fields = readForm(request, 128);
         String value = fields.get("stars");
         if (value == null || !value.matches("[0-5]")) throw new BadRequest();
-        Photo photo = photos.snapshot().photos().get(id);
+        LivePhotos.Snapshot media = photos.snapshot();
+        Photo photo = media.photos().get(id);
         if (photo == null) return message(NOT_FOUND, "照片已从相册移除。");
         if (!Long.toString(photo.date()).equals(fields.get("date"))
                 || !Long.toString(photo.size()).equals(fields.get("size"))) {
             return message(CONFLICT, "照片已更新，请返回相册刷新后再评分。");
+        }
+        // A finished JPEG shares the rating of its original and the paired RAW.
+        if (photo.finished()) {
+            if (!photo.original().published()) return message(CONFLICT, "成片已更新，请刷新相册。");
+            String original = photo.editedFrom();
+            photo = media.photos().values().stream().filter(p -> p.key().equals(original)).findFirst().orElse(null);
+            if (photo == null) return message(NOT_FOUND, "原片已移除。");
         }
         int stars = Integer.parseInt(value);
         try {
@@ -318,7 +327,7 @@ final class ShareServer extends NanoHTTPD {
                 photo.size(), complete -> {
                     if (complete) delivered.accept(java.util.Collections.singletonList(photo));
                 });
-        attachment(response, "photo", safeName(photo.name(), "photo"));
+        attachment(response, "photo", safeName(photo.finished() ? "成片_" + photo.name() : photo.name(), "photo"));
         return response;
     }
 
@@ -346,6 +355,9 @@ final class ShareServer extends NanoHTTPD {
             }
         }
         if (selected.isEmpty()) return message(BAD_REQUEST, "相册里没有可下载的照片。");
+        for (Photo photo : selected) {
+            if (!photo.original().published()) return message(CONFLICT, "清单中的成片已撤回或更新，请刷新后重试。");
+        }
         if (!archives.tryAcquire()) return message(TOO_MANY_REQUESTS, "正在打包其他下载，请稍后重试。");
         ArchiveProgress progress = new ArchiveProgress(selected.size());
         if (requestId != null && !trackArchive(requestId, progress)) {
@@ -585,10 +597,15 @@ final class ShareServer extends NanoHTTPD {
                 zip.setLevel(Deflater.NO_COMPRESSION);
                 try {
                     Set<String> names = new HashSet<>();
+
+                    Set<String> finishedNames = new HashSet<>();
+                    boolean hasResults = photos.stream().anyMatch(Photo::finished);
                     byte[] buffer = new byte[64 * 1024];
                     for (Photo photo : photos) {
                         try (InputStream image = photo.original().open()) {
-                            ZipEntry entry = new ZipEntry(uniqueName(photo.name(), names));
+                            String folder = photo.finished() ? "成片/" : hasResults ? "原片/" : "";
+                            String name = uniqueName(photo.name(), photo.finished() ? finishedNames : names);
+                            ZipEntry entry = new ZipEntry(folder + name);
                             if (photo.date() > 0) entry.setTime(photo.date());
                             zip.putNextEntry(entry);
                             int count;

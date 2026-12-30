@@ -59,7 +59,7 @@ final class AlbumMedia {
         return DocumentsContract.buildDocumentUri(folder.getAuthority(), DocumentsContract.getDocumentId(directory(folder)));
     }
 
-    private static Uri children(Uri folder) {
+    static Uri children(Uri folder) {
         return DocumentsContract.buildChildDocumentsUriUsingTree(folder, DocumentsContract.getDocumentId(directory(folder)));
     }
 
@@ -224,7 +224,7 @@ final class AlbumMedia {
         return stream;
     }
 
-    private static byte[] render(ContentResolver resolver, Uri image, int edge) throws IOException {
+    static byte[] render(ContentResolver resolver, Uri image, int edge) throws IOException {
         Bitmap bitmap = Build.VERSION.SDK_INT >= 28 ? decode(resolver, image, edge)
                 : decodeLegacy(resolver, image, edge);
         try (ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
@@ -251,17 +251,22 @@ final class AlbumMedia {
         });
     }
 
-    private static Bitmap decodeLegacy(ContentResolver resolver, Uri image, int edge) throws IOException {
+    static Bitmap decodeLegacy(ContentResolver resolver, Uri image, int edge) throws IOException {
+        return decodeLegacy(resolver,image,edge,Long.MAX_VALUE,false);
+    }
+    static Bitmap decodeLegacy(ContentResolver resolver,Uri image,int edge,long maxPixels,boolean mutable) throws IOException {
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
         try (InputStream input = open(resolver, image)) {
             BitmapFactory.decodeStream(input, null, options);
         }
         options.inSampleSize = 1;
-        while (Math.max(options.outWidth, options.outHeight) / (long) options.inSampleSize > edge * 2L) {
+        while (Math.max(options.outWidth, options.outHeight) / (long) options.inSampleSize > edge * 2L ||
+                ((long)options.outWidth*options.outHeight/options.inSampleSize/options.inSampleSize)>maxPixels) {
             options.inSampleSize *= 2;
         }
         options.inJustDecodeBounds = false;
+        options.inMutable = mutable;
         Bitmap photo;
         try (InputStream input = open(resolver, image)) {
             photo = BitmapFactory.decodeStream(input, null, options);

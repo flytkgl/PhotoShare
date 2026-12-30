@@ -19,12 +19,29 @@ public final class Editor extends Activity {
             ACCENT=0xff95efd0,FADED=0xff203933,LINE=0xff30343b;
     static final int LOGO=11;
     static final int PRESETS=0,COLOR=1,CROP=2,MARK=3,CURVE=4;
-    private static final int BASIC=0,FILTERS=1;
-    private int colorGroup=BASIC;
-    private boolean filtering(){return tab==COLOR&&colorGroup==FILTERS;}
-    private static final int[] PARAMETERS={Recipe.EXPOSURE,Recipe.CONTRAST,Recipe.HIGHLIGHTS,
-            Recipe.SHADOWS,Recipe.TEMPERATURE,Recipe.SATURATION,Recipe.TINT,Recipe.MIDTONES,
-            Recipe.WHITES,Recipe.BLACKS,Recipe.VIBRANCE,Recipe.HUE};
+    private static final int FILTERS=5;
+    private static final int[] TOOL_IDS={PRESETS,COLOR,FILTERS,CROP,MARK};
+    private static final int LIGHT=StyleSelection.LIGHT;
+    private int colorGroup;
+    private boolean filtering(){return tab==FILTERS;}
+    private boolean adjusting(){return tab==COLOR && colorGroup!=0;}
+    private int lastLight=Recipe.EXPOSURE,lastColor=Recipe.TEMPERATURE;
+    private final int[] toolScroll=new int[3];
+    private HorizontalScrollView toolBar;
+    private boolean normalReel;
+    private BatchPicker activePicker;
+    private final ArrayDeque<int[]> drafts=new ArrayDeque<>(),redrafts=new ArrayDeque<>();
+    private int[] baseline;
+    private boolean explainedSwitch;
+    private TextView notice;
+    private int historyOffset;
+    private LinearLayout sessionTools,batchTools;
+    private TextView positionLabel,reviewLabel,undoBatchButton,exposureButton;
+    private View localUndo,localRedo;
+    private final ArrayList<Shot> review=new ArrayList<>();
+    private final Map<Shot,Recipe> batchBefore=new HashMap<>();
+    private boolean reviewing,keepExposure;
+    private List<Shot> reelShots(){return reviewing?review:shots;}
     int curveChannel;
     private CurvePanel curvePanel;
     private FrameLayout stage;
@@ -37,10 +54,11 @@ public final class Editor extends Activity {
     private boolean reelOpen=true;
     private Curves savedCurves;
     private int returnTab;
-    private static final String[] TOOLS={"预设","调色","构图","水印"};
-    static class Shot {
+    private static final String[] TOOLS={"预设","调色","滤镜","构图","水印"};
+    static final class Shot {
         final Uri uri;
         final String identity, name;
+        final Photo photo;
         Recipe initial=new Recipe();
         boolean dirty(){return !settings.same(initial);}
         Recipe settings=new Recipe();
@@ -52,6 +70,7 @@ public final class Editor extends Activity {
         final ArrayDeque<Recipe> past=new ArrayDeque<>(),future=new ArrayDeque<>();
         Shot(Uri uri, Photo photo){
             this.uri=uri;
+            this.photo=photo;
             identity=photo.ratingKey();
             name=photo.name();
         }
@@ -61,6 +80,31 @@ public final class Editor extends Activity {
             past.addLast(committed);
             committed=new Recipe(settings);
             future.clear();
+        }
+        // Rebase later steps onto the pre-batch snapshot. Undo/redo must not resurrect the style.
+        void undoStyle(Recipe before){
+            ArrayList<Recipe> timeline=new ArrayList<>(past);
+            int cursor=timeline.size();
+            timeline.add(committed);
+            future.descendingIterator().forEachRemaining(timeline::add);
+            int start=timeline.indexOf(before);
+            if(start<0 || start+1>=timeline.size())return;
+            StyleSelection unchanged=new StyleSelection(before);
+            Arrays.fill(unchanged.tune,true);
+            unchanged.filter=unchanged.curves=unchanged.watermark=true;
+            Recipe previous=null;
+            for(int i=start+1;i<timeline.size();i++){
+                Recipe next=timeline.get(i);
+                if(previous!=null)unchanged.retainUnchanged(previous,next);
+                previous=new Recipe(next);
+                unchanged.copy(before,next);
+            }
+            past.clear();
+            future.clear();
+            committed=timeline.get(cursor);
+            settings=new Recipe(committed);
+            for(int i=0;i<cursor;i++)if(!timeline.get(i).same(timeline.get(i+1)))past.addLast(timeline.get(i));
+            for(int i=timeline.size()-1;i>cursor;i--)if(!timeline.get(i).same(timeline.get(i-1)))future.addLast(timeline.get(i));
         }
         boolean usesLogo(String key){
             if(settings.logo.equals(key))return true;
@@ -76,8 +120,6 @@ public final class Editor extends Activity {
     private final Handler ui=new Handler(Looper.getMainLooper());
     private Imaging imaging;
     private int index,adjust,wmControl;
-    private boolean adjusting(){return tab==COLOR&&colorGroup==BASIC;}
-    private int parameter(){return adjust;}
     int tab=COLOR;
     private boolean busy, detailLoading, leaving;
     private volatile long request;
@@ -85,10 +127,9 @@ public final class Editor extends Activity {
     private float d;
     private LinearLayout root,controls,nav;
     private FrameLayout strip;
-    private TextView counter,sliderValue,sliderLabel;
+    private TextView counter;
     private HorizontalScrollView reel;
     private Preview preview;
-    private SeekBar slider;
     private final Map<Integer, ImageView> tiles=new HashMap<>();
     private final Set<Shot> loaded=new HashSet<>();
     private int firstTile=-1,lastTile=-1;
@@ -150,6 +191,7 @@ public final class Editor extends Activity {
                         shot.initial=new Recipe(shot.settings);
                     }
                     shot.committed=new Recipe(shot.settings);
+                    if(baseline!=null && shot.identity.equals(focus))shot.committed.tune=baseline.clone();
                     if(removed.contains(shot.identity)){omitted.add(shot);continue;}
                     if(shot.identity.equals(focus))selected=available.size();
                     available.add(shot);
@@ -195,6 +237,7 @@ public final class Editor extends Activity {
                     for(int i=0;i<checked.length;i++)if(checked[i])shots.add(excluded.get(i));
                     if(first<shots.size()){
                         excluded.removeAll(shots.subList(first,shots.size()));
+                        acceptDraft();
                         select(first);
                     }
                 }).show();
@@ -285,8 +328,13 @@ public final class Editor extends Activity {
         if(saved!=null && saved.containsKey("focus")){
             tab=saved.getInt("tab");
             returnTab=COLOR;
-            if(saved.containsKey("colorGroup"))colorGroup=saved.getInt("colorGroup");
-            else if(tab==0){tab=COLOR;colorGroup=FILTERS;}
+            colorGroup=saved.getInt("toolGroup");
+            normalReel=saved.getBoolean("normalReel",true);
+            baseline=saved.getIntArray("baseline");
+            lastLight=saved.getInt("lastLight",Recipe.EXPOSURE);
+            lastColor=saved.getInt("lastColor",Recipe.TEMPERATURE);
+            toolScroll[colorGroup]=saved.getInt("toolScroll");
+            if(!saved.containsKey("toolGroup") && tab==COLOR && saved.getInt("colorGroup")==1)tab=FILTERS;
             if(tab==CURVE && saved.containsKey("initialCurves"))
                 savedCurves=new Curves(saved.getBundle("initialCurves"));
             curveChannel=saved.getInt("curveChannel");
@@ -310,7 +358,12 @@ public final class Editor extends Activity {
         for(Shot shot:excluded)omitted.add(shot.identity);
         out.putStringArrayList("excluded",omitted);
         out.putInt("tab",tab);
-        out.putInt("colorGroup",colorGroup);
+        out.putInt("toolGroup",colorGroup);
+        out.putBoolean("normalReel",normalReel);
+        out.putIntArray("baseline",baseline);
+        out.putInt("lastLight",lastLight);
+        out.putInt("lastColor",lastColor);
+        out.putInt("toolScroll",toolBar==null?0:toolBar.getScrollX());
         if(savedCurves!=null) {
             Bundle first=new Bundle();
             savedCurves.save(first);
@@ -334,6 +387,7 @@ public final class Editor extends Activity {
     }
     @Override protected void onDestroy() {
         leaving=true;
+        if(activePicker!=null)activePicker.dismiss();
         request++;
         selection++;
         ui.removeCallbacksAndMessages(null);
@@ -343,7 +397,11 @@ public final class Editor extends Activity {
         if(progress!=null)progress.dismiss();
         super.onDestroy();
     }
-    @Override public void onBackPressed(){discard();}
+    @Override public void onBackPressed(){
+        if(adjusting())finishTool(false);
+        else if(tab==CURVE)closeCurves(false);
+        else discard();
+    }
     Recipe current(){return shots.isEmpty()?null:shots.get(index).settings;}
     private int dp(float x){return Math.round(d*x);}
     private LinearLayout col(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -353,13 +411,13 @@ public final class Editor extends Activity {
     private void gap(LinearLayout v,int x){v.addView(new View(this),lp(x,1));}
     private void space(LinearLayout v,int h){v.addView(new View(this),lp(1,h));}
     private void fill(LinearLayout l){l.addView(new View(this),new LinearLayout.LayoutParams(-1,0,1));}
-    private GradientDrawable shape(int color,float radius,int line) {
+    GradientDrawable shape(int color,float radius,int line) {
         GradientDrawable s=new GradientDrawable();
         s.setCornerRadius(dp(radius)); s.setColor(color);
         if(line!=0)s.setStroke(dp(1.5f),line);
         return s;
     }
-    private TextView label(String t,int size,int color,boolean bold) {
+    TextView label(String t,int size,int color,boolean bold) {
         TextView v=new TextView(this);
         v.setText(t); v.setTextColor(color); v.setTextSize(size); v.setGravity(Gravity.CENTER);
         if(bold)v.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
@@ -439,10 +497,10 @@ public final class Editor extends Activity {
                 if(leaving || !shot.wanted)return;
                 if(result==null)return;
                 shot.thumb=result;
-                int pos=shots.indexOf(shot);
+                int pos=reelShots().indexOf(shot);
                 ImageView tile=tiles.get(pos);
                 if(tile!=null)tile.setImageBitmap(result);
-                if(pos==index){cover.setImageBitmap(result);filterTiles(shot);}
+                if(shot==shots.get(index)){cover.setImageBitmap(result);filterTiles(shot);}
             });
         });
     }
@@ -542,6 +600,36 @@ public final class Editor extends Activity {
         FrameLayout.LayoutParams side=new FrameLayout.LayoutParams(dp(45),dp(94),Gravity.END|Gravity.BOTTOM);
         side.setMargins(0,0,dp(10),dp(9));
         overlay.addView(tools,side);
+        sessionTools=row();
+        sessionTools.setBackground(shape(0xe5101318,18,0x36ffffff));
+        positionLabel=label("",12,TEXT,true);
+        action(positionLabel,"展开或收起照片列表",this::toggleReel);
+        sessionTools.addView(positionLabel,lp(70,40));
+        localUndo=icon(13,"撤销调整",TEXT,()->restoreStep(false));
+        localRedo=icon(14,"重做调整",TEXT,()->restoreStep(true));
+        sessionTools.addView(localUndo,lp(41,40));
+        sessionTools.addView(localRedo,lp(41,40));
+        overlay.addView(sessionTools,new FrameLayout.LayoutParams(-2,dp(40),Gravity.START|Gravity.BOTTOM));
+
+        batchTools=row();
+        batchTools.setBackground(shape(0xf0171a20,12,LINE));
+        reviewLabel=label("",12,ACCENT,true);
+        action(reviewLabel,"切换本组和全部照片",this::toggleReview);
+        batchTools.addView(reviewLabel,weight(40));
+        exposureButton=label("逐张调曝光",12,TEXT,true);
+        action(exposureButton,"从首张目标照片开始调曝光",this::reviewExposure);
+        batchTools.addView(exposureButton,weight(40));
+        undoBatchButton=label("撤销本次套用",12,TEXT,true);
+        action(undoBatchButton,"撤销本次套用",this::undoBatch);
+        batchTools.addView(undoBatchButton,weight(40));
+        FrameLayout.LayoutParams batchLp=new FrameLayout.LayoutParams(-1,dp(40),Gravity.TOP);
+        batchLp.setMargins(dp(8),dp(6),dp(8),0);
+        overlay.addView(batchTools,batchLp);
+        notice=label("",13,TEXT,true);
+        notice.setBackground(shape(0xe8171a20,12,LINE));
+        notice.setPadding(dp(14),0,dp(14),0);
+        notice.setVisibility(View.GONE);
+        overlay.addView(notice,new FrameLayout.LayoutParams(-2,dp(36),Gravity.CENTER_HORIZONTAL|Gravity.TOP));
         controls=col();
         controls.setBackgroundColor(PAPER);
         root.addView(controls,lp(-1,124));
@@ -576,16 +664,26 @@ public final class Editor extends Activity {
         nav.removeAllViews();
         Recipe p=current();
         if(p==null)return;
+        if(adjusting()){
+            TextView cancel=label("×",25,TEXT,false);
+            action(cancel,"取消当前照片的本次调整",()->finishTool(false));
+            nav.addView(cancel,lp(60,-1));
+            nav.addView(label(colorGroup==LIGHT?"光影":"色彩",15,TEXT,true),weight(-1));
+            TextView accept=label("✓",23,ACCENT,true);
+            action(accept,"确认当前照片的调整",()->finishTool(true));
+            nav.addView(accept,lp(60,-1));
+            return;
+        }
         for(int i=0;i<TOOLS.length;i++) {
-            int k=i;
-            boolean active=panelOpen&&tab==i;
+            int k=TOOL_IDS[i];
+            boolean active=panelOpen&&tab==k;
             LinearLayout button=col();
             button.setGravity(Gravity.CENTER);
             TextView name=label(TOOLS[i],15,active?ACCENT:SOFT,active);
             button.addView(name,lp(-1,26));
             space(button,4);
-            boolean edited=i==COLOR?p.colorChanged():i==CROP?p.turns!=0||p.angle!=0||
-                    !p.crop.equals(new RectF(0,0,1,1)):i==MARK&&p.mark;
+            boolean edited=k==FILTERS?p.look!=0&&p.strength>0:k==COLOR?hasTone(p):k==CROP?p.turns!=0||p.angle!=0||
+                    !p.crop.equals(new RectF(0,0,1,1)):k==MARK&&p.mark;
             View indicator=new View(this);
             if(active || edited)indicator.setBackground(shape(active?ACCENT:TEXT,3,0));
             button.addView(indicator,lp(active?19:4,4));
@@ -601,21 +699,26 @@ public final class Editor extends Activity {
         int height=root.getHeight()-root.getPaddingTop()-root.getPaddingBottom();
         boolean curve=tab==CURVE;
         int visible=curve?View.GONE:View.VISIBLE;
-        header.setVisibility(visible);
+        header.setVisibility(curve||adjusting()?View.GONE:View.VISIBLE);
+        sessionTools.setVisibility(adjusting()?View.VISIBLE:View.GONE);
+        FrameLayout.LayoutParams toolsLp=(FrameLayout.LayoutParams)sessionTools.getLayoutParams();
+        toolsLp.setMargins(dp(reelOpen?8:72),0,0,dp(reelOpen?74:12));
+        sessionTools.setLayoutParams(toolsLp);
         controls.setVisibility(curve||!panelOpen?View.GONE:View.VISIBLE);
         nav.setVisibility(visible);
         reel.setVisibility(reelOpen?View.VISIBLE:View.GONE);
         caret.setRotation(reelOpen?180:0);
         rollToggle.setContentDescription(reelOpen?"收起照片列表":"展开照片列表");
+        updateBatchBar();
         FrameLayout.LayoutParams frame=(FrameLayout.LayoutParams)preview.getLayoutParams();
         int bottom=curve?dp(CurvePanel.BAR_HEIGHT):0;
         if(frame.bottomMargin!=bottom){
             frame.bottomMargin=bottom;
             preview.requestLayout();
         }
-        boolean shortScreen=height<dp(540);
-        int panelHeight=dp(tab==PRESETS?100:tab==COLOR?
-                (filtering()?(shortScreen?132:159):124):104);
+        boolean shortScreen=height>0 && height<dp(540);
+        int panelHeight=dp(tab==PRESETS?100:filtering()?(shortScreen?108:127):
+                tab!=COLOR?104:!adjusting()?76:whiteBalance()?142:96);
         if(controls.getLayoutParams().height!=panelHeight){
             controls.getLayoutParams().height=panelHeight;
             controls.requestLayout();
@@ -627,22 +730,22 @@ public final class Editor extends Activity {
         v.setOverScrollMode(View.OVER_SCROLL_NEVER);
         return v;
     }
-    private int reelStart(){return dp(excluded.isEmpty()?6:57);}
+    private int reelStart(){return dp(reviewing||excluded.isEmpty()?6:57);}
     private void centerReel(){
         if(!reelOpen){bindVisibleTiles();return;}
         reel.post(()->{
             if(leaving||shots.isEmpty())return;
-            int center=reelStart()+index*dp(52)+dp(23);
+            int center=reelStart()+(reviewing?review.indexOf(shots.get(index)):index)*dp(52)+dp(23);
             reel.scrollTo(Math.max(0,center-reel.getWidth()/2),0);
             bindVisibleTiles();
         });
     }
     private void thumbnails(){
-        strip.setMinimumWidth(reelStart()+shots.size()*dp(52)+dp(1));
+        strip.setMinimumWidth(reelStart()+reelShots().size()*dp(52)+dp(1));
         firstTile=lastTile=-1;
         tiles.clear();
         strip.removeAllViews();
-        if(!excluded.isEmpty()){
+        if(!reviewing&&!excluded.isEmpty()){
             View plus=icon(6,"重新加入已移除的照片",TEXT,this::pickMore);
             plus.setPadding(dp(9),dp(9),dp(9),dp(9));
             plus.setBackground(shape(PAPER,9,LINE));
@@ -656,13 +759,14 @@ public final class Editor extends Activity {
     // The scroll range covers the entire album. Keep only the viewport and a small buffer decoded.
     private void bindVisibleTiles(){
         if(shots.isEmpty() || leaving)return;
-        int first=reelOpen?Math.min(shots.size(),Math.max(0,reel.getScrollX()/dp(52)-3)):0;
-        int end=reelOpen?Math.min(shots.size(),(reel.getScrollX()+reel.getWidth())/dp(52)+3):0;
+        List<Shot> visibleShots=reelShots();
+        int first=reelOpen?Math.min(visibleShots.size(),Math.max(0,reel.getScrollX()/dp(52)-3)):0;
+        int end=reelOpen?Math.min(visibleShots.size(),(reel.getScrollX()+reel.getWidth())/dp(52)+3):0;
         if(firstTile==first && lastTile==end)return;
         firstTile=first;
         lastTile=end;
         Shot selected=shots.get(index);
-        Set<Shot> visible=new HashSet<>(shots.subList(first,end));
+        Set<Shot> visible=new HashSet<>(visibleShots.subList(first,end));
         visible.add(selected);
         loaded.removeIf(shot->{
             if(visible.contains(shot))return false;
@@ -680,7 +784,7 @@ public final class Editor extends Activity {
         });
         for(int pos=first;pos<end;pos++){
             if(tiles.containsKey(pos))continue;
-            Shot shot=shots.get(pos);
+            Shot shot=visibleShots.get(pos);
             loaded.add(shot);
             loadThumb(shot);
             addTile(shot,pos);
@@ -694,7 +798,7 @@ public final class Editor extends Activity {
         tile.setBackground(shape(LINE,7,0));
         tile.setClipToOutline(true);
         FrameLayout box=new FrameLayout(this);
-        box.setBackground(shape(BG,10,index==pos?ACCENT:0));
+        box.setBackground(shape(BG,10,shots.get(index)==shot?ACCENT:0));
         int a=dp(3);
         box.setPadding(a,a,a,a);
         box.addView(tile,new FrameLayout.LayoutParams(-1,-1));
@@ -705,8 +809,20 @@ public final class Editor extends Activity {
             dotLp.setMargins(0,0,dp(3),dp(3));
             box.addView(dot,dotLp);
         }
-        action(box,"第 "+(pos+1)+" 张，"+shot.name,()->{if(index!=pos || source==null)select(pos);});
-        box.setOnLongClickListener(v->{remove(pos);return true;});
+        int target=reviewing?shots.indexOf(shot):pos;
+        action(box,"第 "+(target+1)+" 张，"+shot.name,()->{
+            if(index!=target) {
+                if(acceptDraft()&&!explainedSwitch){
+                    showNotice("已保留第 "+(index+1)+" 张调整");
+                    explainedSwitch=true;
+                }
+                select(target);
+            } else if(source==null){
+                acceptDraft();
+                select(target);
+            }
+        });
+        if(!reviewing)box.setOnLongClickListener(v->{remove(target);return true;});
         FrameLayout.LayoutParams size=new FrameLayout.LayoutParams(dp(47),dp(47),Gravity.CENTER_VERTICAL);
         size.leftMargin=reelStart()+pos*dp(52);
         strip.addView(box,size);
@@ -715,7 +831,14 @@ public final class Editor extends Activity {
     private void remove(int pos){
         new AlertDialog.Builder(this).setTitle("移除照片并放弃它的本次修改？")
             .setNegativeButton("取消",null).setPositiveButton("移除",(a,b)->{
+                acceptDraft();
                 Shot removed=shots.remove(pos);
+                batchBefore.remove(removed);
+                review.remove(removed);
+                if(review.size()<2){
+                    reviewing=false;
+                    review.clear();
+                }
                 removed.settings=new Recipe(removed.initial);
                 removed.committed=new Recipe(removed.initial);
                 removed.past.clear();
@@ -729,7 +852,12 @@ public final class Editor extends Activity {
             }).show();
     }
     private void select(int pos) {
+        if(adjusting() && toolBar!=null)toolScroll[colorGroup]=toolBar.getScrollX();
         index=pos;
+        if(adjusting()){
+            beginDraft();
+            if(!Arrays.equals(baseline,current().tune))rememberDraft();
+        }
         restoreLogo(current());
         int id=++selection;
         ++request;
@@ -743,6 +871,7 @@ public final class Editor extends Activity {
         overlay.setVisibility(tab==CURVE?View.GONE:View.VISIBLE);
         updateDone();
         counter.setText((pos+1)+" / "+shots.size());
+        updateBatchBar();
         navigation();
         updateHistory();
         thumbnails();
@@ -891,6 +1020,8 @@ public final class Editor extends Activity {
     private void updateHistory(){
         if(shots.isEmpty() || undoButton==null)return;
         Shot shot=shots.get(index);
+        availability(localUndo,!drafts.isEmpty() || !shot.past.isEmpty());
+        availability(localRedo,!redrafts.isEmpty() || (drafts.isEmpty() && !shot.future.isEmpty()));
         availability(undoButton,!shot.past.isEmpty());
         availability(redoButton,!shot.future.isEmpty());
         availability(resetButton,shot.settings.edited());
@@ -902,19 +1033,43 @@ public final class Editor extends Activity {
     private void restoreStep(boolean forward){
         if(busy||current()==null)return;
         Shot shot=shots.get(index);
+        if(adjusting()){
+            ArrayDeque<int[]> from=forward?redrafts:drafts;
+            if(!from.isEmpty()){
+                (forward?drafts:redrafts).addLast(from.removeLast());
+                current().tune=(drafts.isEmpty()?baseline:drafts.peekLast()).clone();
+                panel();render(false);changed();
+                return;
+            }
+            if(forward && !drafts.isEmpty())return;
+        }
         ArrayDeque<Recipe> from=forward?shot.future:shot.past;
-        ArrayDeque<Recipe> to=forward?shot.past:shot.future;
         if(from.isEmpty())return;
-        to.addLast(shot.committed);
-        shot.committed=from.removeLast();
-        shot.settings=new Recipe(shot.committed);
+        moveStep(shot,forward);
+        if(adjusting()){
+            historyOffset+=forward?1:-1;
+            redrafts.clear();
+            baseline=current().tune.clone();
+        }
+        restoreLogo(current());
         preview.resetZoom();
         panel();
         render(false);
         changed();
     }
+    private void moveStep(Shot shot,boolean forward){
+        (forward?shot.past:shot.future).addLast(shot.committed);
+        shot.committed=(forward?shot.future:shot.past).removeLast();
+        shot.settings=new Recipe(shot.committed);
+    }
     void changed(){
         if(current()==null)return;
+        if(adjusting()){
+            updateHistory();
+            updateToolDots();
+            thumbnails();
+            return;
+        }
         shots.get(index).commit();
         updateDone();
         updateHistory();
@@ -932,14 +1087,118 @@ public final class Editor extends Activity {
                 panel();render(false);changed();
             }).setNegativeButton("取消",null).show();
     }
-    private void applyBatch() {
+    private void showNotice(String text){
+        notice.animate().cancel();
+        notice.setText(text);
+        notice.setAlpha(1);
+        notice.setVisibility(View.VISIBLE);
+        FrameLayout.LayoutParams params=(FrameLayout.LayoutParams)notice.getLayoutParams();
+        params.topMargin=dp(batchTools.getVisibility()==View.VISIBLE?52:10);
+        notice.setLayoutParams(params);
+        notice.animate().alpha(0).setStartDelay(1400).setDuration(200)
+                .withEndAction(()->notice.setVisibility(View.GONE)).start();
+    }
+    private void applyBatch(){
         if(shots.size()<2){toast("没有其他可套用的照片");return;}
-        new AlertDialog.Builder(this).setTitle("套用到相册中其他 "+(shots.size()-1)+" 张？")
-            .setMessage("用当前照片的滤镜、调色（含曲线）和水印覆盖其他照片的对应设置。每张照片保留自己的构图。")
-            .setPositiveButton("套用",(a,b)->{
-                for(Shot s:shots)if(s!=shots.get(index)){s.settings.style(current());s.commit();}
-                updateDone();thumbnails();toast("已套用到本批次");
-            }).setNegativeButton("取消",null).show();
+        List<Shot> targets=new ArrayList<>(shots);
+        Shot reference=targets.remove(index);
+        BatchPicker picker=new BatchPicker(this,reference,targets,this::applySelection);
+        activePicker=picker;
+        picker.setOnDismissListener(dialog->activePicker=null);
+        picker.show();
+        small.execute(()->{
+            try{
+                PhotoRatings.Snapshot ratings=RatingStore.get(this).forAlbum(album.id()).snapshot();
+                ui.post(()->{if(!leaving && picker.isShowing())picker.showRatings(ratings);});
+            }catch(RuntimeException ex){
+                ui.post(()->{if(!leaving && picker.isShowing())toast("星级读取失败，请手动选择");});
+            }
+        });
+    }
+    void bindBatchImage(Shot shot,ImageView view){
+        bindBatchImage(shot,view,270);
+    }
+    void bindBatchImage(Shot shot,ImageView view,int side){
+        view.setTag(shot);
+        view.setImageBitmap(shot.thumb);
+        if(shot.thumb!=null && side==270)return;
+        small.execute(()->{
+            if(leaving || view.getTag()!=shot)return;
+            try{
+                Bitmap thumb=imaging.decode(shot.uri,side,side*side,false);
+                ui.post(()->{if(!leaving&&view.getTag()==shot)view.setImageBitmap(thumb);});
+            }catch(Exception|OutOfMemoryError ignored){}
+        });
+    }
+    private void applySelection(List<Shot> targets,StyleSelection fields){
+        acceptDraft();
+        if(adjusting())beginDraft();
+        Shot reference=shots.get(index);
+        review.clear();
+        review.add(reference);
+        review.addAll(targets);
+        batchBefore.clear();
+        for(Shot target:targets){
+            Recipe before=target.committed;
+            fields.copy(reference.settings,target.settings);
+            target.commit();
+            if(before!=target.committed)batchBefore.put(target,before);
+        }
+        keepExposure=!fields.tune[Recipe.EXPOSURE];
+        reviewing=true;
+        overlay.setVisibility(View.VISIBLE);
+        reelOpen=true;
+        compact();
+        changed();
+        centerReel();
+        showNotice("已套用 "+targets.size()+" 张 · 更新 "+batchBefore.size()+" 张");
+    }
+    private void updateBatchBar(){
+        positionLabel.setText(reviewing?(review.indexOf(shots.get(index))+1)+" / "+review.size():(index+1)+" / "+shots.size());
+        positionLabel.setContentDescription("第 "+(index+1)+" 张，共 "+shots.size()+" 张，点击切换照片列表");
+        batchTools.setVisibility(review.size()<2 || !reelOpen?View.GONE:View.VISIBLE);
+        reviewLabel.setText(reviewing?"全部照片":"查看这组 · "+(review.size()-1));
+        exposureButton.setVisibility(keepExposure?View.VISIBLE:View.GONE);
+        undoBatchButton.setVisibility(batchBefore.isEmpty()?View.GONE:View.VISIBLE);
+    }
+    private void toggleReview(){
+        reviewing=!reviewing;
+        if(reviewing && !review.contains(shots.get(index))){
+            acceptDraft();
+            select(shots.indexOf(review.get(0)));
+        }
+        updateBatchBar();
+        thumbnails();
+        centerReel();
+    }
+    private void reviewExposure(){
+        acceptDraft();
+        if(tab==CROP)preview.resetZoom();
+        if(!adjusting())normalReel=true;
+        if(adjusting() && toolBar!=null)toolScroll[colorGroup]=toolBar.getScrollX();
+        toolBar=null;
+        reviewing=true;
+        colorGroup=LIGHT;
+        toolScroll[LIGHT]=0;
+        lastLight=adjust=Recipe.EXPOSURE;
+        panelOpen=true;
+        reelOpen=true;
+        tab=COLOR;
+        compact();
+        select(shots.indexOf(review.get(1)));
+    }
+    private void undoBatch(){
+        acceptDraft();
+        for(Map.Entry<Shot,Recipe> entry:batchBefore.entrySet()){
+            Shot shot=entry.getKey();
+            shot.undoStyle(entry.getValue());
+        }
+        batchBefore.clear();
+        if(adjusting())beginDraft();
+        restoreLogo(current());
+        updateBatchBar();
+        panel();render(false);changed();
+        showNotice("已撤销本次套用，保留后续微调");
     }
     private TextView chip(LinearLayout row,String name,boolean active,Runnable onClick) {
         TextView v=label(name,13,active?ACCENT:TEXT,true);
@@ -983,41 +1242,143 @@ public final class Editor extends Activity {
             ui.post(()->{if(panel==curvePanel && id==selection)panel.histogram(bins);});
         });
     }
+    private boolean hasTone(Recipe p){
+        for(int value:p.tune)if(value!=0)return true;
+        return p.curves.edited();
+    }
     private void colorGroups(Recipe p){
         LinearLayout tabs=row();
         tabs.setPadding(dp(10),0,dp(10),0);
-        String[] groups={"基础","滤镜","曲线"};
-        for(int i=0;i<groups.length;i++) {
-            int k=i;
-            boolean selected=i==colorGroup;
-            boolean edited=i==2?p.curves.edited():i==1?p.look!=0&&p.strength>0:
-                    Arrays.stream(p.tune).anyMatch(v->v!=0);
+        String[] groups={"光影","色彩","曲线"};
+        for(int i=0;i<groups.length;i++){
+            int group=i+1;
             LinearLayout button=row();
             button.setGravity(Gravity.CENTER);
-            if(selected)button.setBackground(shape(FADED,15,0));
-            int tint=selected?ACCENT:SOFT;
-            if(i==2){
-                button.addView(new Glyph(this,12,tint),lp(16,16));
-                gap(button,5);
+            button.setBackground(shape(PAPER,12,LINE));
+            boolean edited=p.curves.edited();
+            if(group!=3){
+                edited=false;
+                for(int k:StyleSelection.parameters(group))if(p.tune[k]!=0)edited=true;
             }
-            button.addView(label(groups[i],13,tint,selected));
+            button.addView(new Glyph(this,i==2?12:i==0?1:0,edited?ACCENT:TEXT),lp(19,19));
+            gap(button,7);
+            button.addView(label(groups[i],14,TEXT,true),lp(-2,32));
             if(edited){
                 View dot=new View(this);
                 dot.setBackground(shape(ACCENT,3,0));
                 gap(button,5);
-                button.addView(dot,lp(4,4));
+                button.addView(dot,lp(5,5));
             }
             action(button,groups[i],()->{
-                if(k==2){switchTab(CURVE);return;}
-                if(colorGroup==k)return;
-                colorGroup=k;
-                compact();
-                panel();
+                if(group==3)switchTab(CURVE);
+                else startTool(group);
             });
-            tabs.addView(button,weight(31));
-            if(i<2)gap(tabs,5);
+            tabs.addView(button,weight(48));
+            if(i<2)gap(tabs,8);
         }
-        controls.addView(tabs,lp(-1,39));
+        controls.addView(tabs,lp(-1,76));
+    }
+    private void startTool(int group){
+        normalReel=reelOpen;
+        reelOpen=false;
+        colorGroup=group;
+        adjust=group==LIGHT?lastLight:lastColor;
+        beginDraft();
+        switchTab(COLOR);
+        updateHistory();
+    }
+    private void beginDraft(){
+        historyOffset=0;
+        drafts.clear();
+        redrafts.clear();
+        if(baseline==null)baseline=current().tune.clone();
+    }
+    private void rememberDraft(){
+        int[] previous=drafts.isEmpty()?baseline:drafts.peekLast();
+        if(Arrays.equals(previous,current().tune))return;
+        if(drafts.size()>=60)drafts.removeFirst();
+        drafts.addLast(current().tune.clone());
+        redrafts.clear();
+    }
+    private boolean acceptDraft(){
+        if(!adjusting()||baseline==null)return false;
+        boolean edited=!Arrays.equals(baseline,current().tune);
+        shots.get(index).commit();
+        baseline=null;
+        drafts.clear();
+        redrafts.clear();
+        return edited;
+    }
+    private void finishTool(boolean accept){
+        if(accept)acceptDraft();
+        else {
+            // Undo/redo may have crossed the tool entry point. Cancel restores that cursor too.
+            Shot shot=shots.get(index);
+            while(historyOffset!=0){
+                moveStep(shot,historyOffset<0);
+                historyOffset+=historyOffset<0?1:-1;
+            }
+            shot.settings=new Recipe(shot.committed);
+            restoreLogo(current());
+            baseline=null;
+            drafts.clear();
+            redrafts.clear();
+            render(false);
+        }
+        toolScroll[colorGroup]=toolBar.getScrollX();
+        colorGroup=0;
+        reelOpen=normalReel;
+        switchTab(COLOR);
+        changed();
+        centerReel();
+    }
+    private boolean whiteBalance(){return adjusting() && adjust==Recipe.TEMPERATURE;}
+    private final Map<Integer,TextView> toolLabels=new HashMap<>();
+    private void updateToolDots(){
+        for(Map.Entry<Integer,TextView> entry:toolLabels.entrySet()){
+            int k=entry.getKey();
+            boolean wb=k==Recipe.TEMPERATURE;
+            boolean edited=current().tune[k]!=0 || (wb&&current().tune[Recipe.TINT]!=0);
+            entry.getValue().setText((wb?"白平衡":Recipe.ADJUST[k])+(edited?" ·":""));
+        }
+    }
+    private void tuningPanel(Recipe p){
+        if(toolBar!=null)toolScroll[colorGroup]=toolBar.getScrollX();
+        toolBar=scroll();
+        HorizontalScrollView bar=toolBar;
+        LinearLayout line=row();
+        line.setPadding(dp(12),0,dp(12),0);
+        bar.addView(line);
+        toolLabels.clear();
+        buildSlider(p,adjust);
+        if(whiteBalance())buildSlider(p,Recipe.TINT);
+        controls.addView(bar,lp(-1,50));
+        for(int k:StyleSelection.parameters(colorGroup)){
+            if(k==Recipe.TINT)continue;
+            String name=k==Recipe.TEMPERATURE?"白平衡":Recipe.ADJUST[k];
+            TextView item=chip(line,name,adjust==k,()->{
+                if(adjust==k)return;
+                adjust=k;
+                if(colorGroup==LIGHT)lastLight=k;
+                else lastColor=k;
+                compact();panel();
+                View active=toolLabels.get(k);
+                HorizontalScrollView next=toolBar;
+                next.post(()->{
+                    int left=active.getLeft()-dp(10),right=active.getRight()+dp(10);
+                    if(left<next.getScrollX())next.scrollTo(left,0);
+                    else if(right>next.getScrollX()+next.getWidth())next.scrollTo(right-next.getWidth(),0);
+                });
+            });
+            toolLabels.put(k,item);
+        }
+        chip(line,"本组归零",false,()->{
+            for(int k:StyleSelection.parameters(colorGroup))p.tune[k]=0;
+            rememberDraft();
+            panel();render(false);changed();
+        });
+        updateToolDots();
+        bar.post(()->bar.scrollTo(toolScroll[colorGroup],0));
     }
     private ColorPresets library;
     private void presetStrip(){
@@ -1148,8 +1509,10 @@ public final class Editor extends Activity {
         }
         boolean filters=filtering();
         int controlH=controls.getLayoutParams().height;
-        if(tab==COLOR)colorGroups(p);
-        int lineH=controlH-dp(tab==COLOR?88:53);
+        if(adjusting()){tuningPanel(p);return;}
+        toolBar=null;
+        if(tab==COLOR){colorGroups(p);return;}
+        int lineH=controlH-dp(53);
         controls.addView(bar,new LinearLayout.LayoutParams(-1,lineH));
         if(filters) {
             for(int i=0;i<Recipe.LOOKS.length;i++) {
@@ -1176,19 +1539,6 @@ public final class Editor extends Activity {
                 line.addView(item,lp(61,-1));gap(line,4);
                 if(i==p.look) center(bar,item);
             }
-        } else if(adjusting()) {
-            for(int i:PARAMETERS) {
-                int k=i;
-                TextView v=chip(line,Recipe.ADJUST[i],i==adjust,()->{
-                    adjust=k;
-                    panel();
-                });
-                if(adjust==i)center(bar,v);
-            }
-            chip(line,"滑杆归零",false,()->{
-                Arrays.fill(p.tune,0);
-                panel();render(false);changed();
-            });
         } else if(tab==CROP) {
             chip(line,"↻ 旋转",false,()->{
                 if(source==null)return;
@@ -1220,7 +1570,7 @@ public final class Editor extends Activity {
             chip(line,"位置",false,()->position(p));
             chip(line,wmControl==0?"调透明度":"调大小",false,()->{wmControl=1-wmControl;panel();});
         }
-        buildSlider(p);
+        buildSlider(p,-1);
     }
     private void center(HorizontalScrollView bar,View item){
         bar.post(()->bar.scrollTo(Math.max(0,item.getLeft()+item.getWidth()/2-bar.getWidth()/2),0));
@@ -1250,17 +1600,17 @@ public final class Editor extends Activity {
             panel();changed();
         }).show();
     }
-    private void buildSlider(Recipe p) {
+    private void buildSlider(Recipe p,int k) {
         LinearLayout row=row();
         gap(row,14);
-        sliderLabel=label("",13,TEXT,true);
-        sliderValue=label("",13,ACCENT,true);
-        slider=new SeekBar(this);
+        TextView sliderLabel=label("",13,TEXT,true);
+        TextView sliderValue=label("",13,ACCENT,true);
+        SeekBar slider=new SeekBar(this);
         slider.setProgressTintList(ColorStateList.valueOf(ACCENT));
         slider.setProgressBackgroundTintList(ColorStateList.valueOf(0xff3d434b));
         slider.setThumbTintList(ColorStateList.valueOf(ACCENT));
         slider.setSplitTrack(false);
-        row.addView(sliderLabel,lp(tab==COLOR && parameter()==Recipe.VIBRANCE?76:60,40));
+        row.addView(sliderLabel,lp(k==Recipe.VIBRANCE?76:60,40));
         row.addView(slider,weight(46));
         row.addView(sliderValue,lp(51,40));
         gap(row,9);
@@ -1269,7 +1619,6 @@ public final class Editor extends Activity {
         String what;
         if(filtering()) {what="强度";val=p.look==0?0:p.strength;}
         else if(adjusting()){
-            int k=parameter();
             what=Recipe.ADJUST[k];
             high=k==Recipe.HUE?180:100;
             low=-high;
@@ -1281,47 +1630,51 @@ public final class Editor extends Activity {
         sliderLabel.setText(what);
         slider.setMin(low);slider.setMax(high);slider.setProgress(val);
         slider.setContentDescription(what);
-        if(adjusting()) sliderLabel.setTooltipText(Recipe.TIPS[adjust]);
-        sliderValue.setText(valueLabel(val));
+        if(adjusting()) sliderLabel.setTooltipText(Recipe.TIPS[k]);
+        sliderValue.setText(valueLabel(k,val));
         slider.setEnabled((!filtering() || p.look!=0) && (tab!=MARK || p.mark));
         slider.setAlpha(slider.isEnabled()?1:.37f);
         action(sliderValue,"复位"+what,()->{
             if(!slider.isEnabled())return;
             int reset=filtering()?75:tab==MARK?(wmControl==0?24:80):0;
             slider.setProgress(reset);
-            setParameter(p,reset,false);
+            setParameter(p,k,reset,false,sliderValue);
             changed();
         });
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             private boolean tracking;
             @Override public void onProgressChanged(SeekBar s,int i,boolean user) {
                 if(!user||current()!=p)return;
-                setParameter(p,i,tracking);
+                setParameter(p,k,i,tracking,sliderValue);
                 if(!tracking)changed();
             }
             @Override public void onStartTrackingTouch(SeekBar s){tracking=true;}
             @Override public void onStopTrackingTouch(SeekBar s){
                 tracking=false;
                 if(current()!=p)return;
-                if(tab==COLOR)render(false);
+                if(adjusting())rememberDraft();
+                if(adjusting()||filtering())render(false);
                 changed();
             }
         });
     }
-    private String valueLabel(int n) {
+    private String valueLabel(int k,int n) {
         if(tab==CROP)return String.format(Locale.ROOT,"%.1f°",n/10f);
         if(adjusting()){
-            if(parameter()==Recipe.EXPOSURE)return String.format(Locale.ROOT,"%+.2f",n/100f);
-            return (n>0?"+":"")+n+(parameter()==Recipe.HUE?"°":"");
+            if(k==Recipe.EXPOSURE)return String.format(Locale.ROOT,"%+.2f",n/100f);
+            return (n>0?"+":"")+n+(k==Recipe.HUE?"°":"");
         }
         return n+"%";
     }
-    private void setParameter(Recipe p,int n,boolean fast) {
+    private void setParameter(Recipe p,int k,int n,boolean fast,TextView sliderValue) {
         if(filtering())p.strength=n;
-        if(adjusting())p.tune[parameter()]=n;
+        if(adjusting()){
+            p.tune[k]=n;
+            if(!fast)rememberDraft();
+        }
         if(tab==CROP)p.angle=n*.1f;
         if(tab==MARK) {if(wmControl==0)p.size=n;else p.opacity=n;}
-        sliderValue.setText(valueLabel(n));
-        if(tab==COLOR)render(fast);else preview.invalidate();
+        sliderValue.setText(valueLabel(k,n));
+        if(adjusting()||filtering())render(fast);else preview.invalidate();
     }
 }

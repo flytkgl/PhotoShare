@@ -43,6 +43,9 @@ final class Recipe {
     }
     void style(Recipe other) {
         colorFrom(other);
+        watermarkFrom(other);
+    }
+    void watermarkFrom(Recipe other) {
         label=other.label;
         logo=other.logo;
         mark=other.mark;
@@ -59,7 +62,10 @@ final class Recipe {
     boolean same(Recipe other) {
         return sameColor(other) &&
                 turns==other.turns && ratio==other.ratio && angle==other.angle && crop.equals(other.crop) &&
-                label.equals(other.label) && logo.equals(other.logo) && mark==other.mark &&
+                sameWatermark(other);
+    }
+    boolean sameWatermark(Recipe other){
+        return label.equals(other.label) && logo.equals(other.logo) && mark==other.mark &&
                 dark==other.dark && size==other.size && opacity==other.opacity && wx==other.wx && wy==other.wy;
     }
     boolean colorChanged() {

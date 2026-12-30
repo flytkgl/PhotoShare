@@ -22,6 +22,11 @@ final class Glyph extends View {
         p.setStrokeJoin(Paint.Join.ROUND);
         p.setStrokeCap(Paint.Cap.ROUND);
         switch(kind) {
+            case 22:
+                p.setStrokeWidth(3);
+                c.drawLine(4,12,10,18,p);
+                c.drawLine(10,18,20,6,p);
+                break;
             case 18:
                 c.drawLines(new float[]{15.5f,3.5f,7,12,7,12,15.5f,20.5f},p);
                 break;

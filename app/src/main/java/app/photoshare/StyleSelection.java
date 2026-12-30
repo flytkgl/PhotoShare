@@ -1,0 +1,56 @@
+package app.photoshare;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** The editor and the batch picker share the same parameter order. */
+final class StyleSelection {
+    static final int LIGHT=1, COLOR=2;
+    private static final int[] LIGHT_KEYS={Recipe.EXPOSURE,Recipe.CONTRAST,Recipe.HIGHLIGHTS,
+            Recipe.SHADOWS,Recipe.MIDTONES,Recipe.WHITES,Recipe.BLACKS};
+    private static final int[] COLOR_KEYS={Recipe.TEMPERATURE,Recipe.TINT,Recipe.VIBRANCE,Recipe.SATURATION,Recipe.HUE};
+    static int[] parameters(int group){return group==LIGHT?LIGHT_KEYS:COLOR_KEYS;}
+
+    final boolean[] tune=new boolean[Recipe.ADJUST.length];
+    boolean filter,curves,watermark;
+
+    StyleSelection(Recipe source){
+        for(int i=0;i<tune.length;i++)tune[i]=i!=Recipe.EXPOSURE && source.tune[i]!=0;
+        filter=source.look!=0 && source.strength>0;
+        curves=source.curves.edited();
+    }
+    int count(int group){
+        int n=0;
+        for(int k:parameters(group))if(tune[k])n++;
+        return n;
+    }
+    boolean empty(){
+        return !filter&&!curves&&!watermark&&count(LIGHT)+count(COLOR)==0;
+    }
+    String summary(){
+        List<String> names=new ArrayList<>();
+        if(filter)names.add("滤镜");
+        if(count(LIGHT)>0)names.add("光影");
+        if(count(COLOR)>0)names.add("色彩");
+        if(curves)names.add("曲线");
+        if(watermark)names.add("水印");
+        if(names.isEmpty())return "请选择参数";
+        return String.join("、",names)+(tune[Recipe.EXPOSURE]?"":" · 保留各张曝光");
+    }
+    void copy(Recipe source,Recipe target){
+        if(filter){
+            target.look=source.look;
+            target.strength=source.strength;
+        }
+        for(int i=0;i<tune.length;i++)if(tune[i])target.tune[i]=source.tune[i];
+        if(curves)target.curves=new Curves(source.curves);
+        if(watermark)target.watermarkFrom(source);
+    }
+    // As we replay later history, stop restoring a field once the user has edited it.
+    void retainUnchanged(Recipe previous,Recipe next){
+        if(previous.look!=next.look || previous.strength!=next.strength)filter=false;
+        for(int i=0;i<tune.length;i++)if(previous.tune[i]!=next.tune[i])tune[i]=false;
+        if(!previous.curves.same(next.curves))curves=false;
+        if(!previous.sameWatermark(next))watermark=false;
+    }
+}

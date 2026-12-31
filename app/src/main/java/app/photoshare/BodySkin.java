@@ -29,13 +29,15 @@ final class BodySkin {
     private static BodySkin shared;
     private ImageSegmenter segmenter;
     private int bodyLabel=2;
+    private int faceLabel=3;
     private int cachedKey;
     private Mask cached;
 
     static final class Mask {
         final int w,h;
         final float[] body;
-        Mask(int w,int h,float[] body){this.w=w;this.h=h;this.body=body;}
+        final float[] face;
+        Mask(int w,int h,float[] body,float[] face){this.w=w;this.h=h;this.body=body;this.face=face;}
     }
 
     private BodySkin(){}
@@ -100,9 +102,15 @@ final class BodySkin {
             int stride=remaining>=n*4?4:remaining>=n?1:0;
             if(stride==0)return null;
             float[] body=new float[n];
-            for(int i=0;i<n;i++)body[i]=(buffer.get(i*stride)&255)==bodyLabel?1f:0f;
+            float[] face=new float[n];
+            for(int i=0;i<n;i++){
+                int cls=buffer.get(i*stride)&255;
+                body[i]=cls==bodyLabel?1f:0f;
+                face[i]=cls==faceLabel?1f:0f;
+            }
             softBlur(body,mw,mh,2);
-            return new Mask(mw,mh,body);
+            softBlur(face,mw,mh,1);
+            return new Mask(mw,mh,body,face);
         }finally{
             category.close();
         }
@@ -124,10 +132,9 @@ final class BodySkin {
             if(labels!=null){
                 for(int i=0;i<labels.size();i++){
                     String label=labels.get(i);
-                    if(label!=null && label.contains("body-skin")){
-                        bodyLabel=i;
-                        break;
-                    }
+                    if(label==null)continue;
+                    if(label.contains("body-skin"))bodyLabel=i;
+                    if(label.contains("face-skin"))faceLabel=i;
                 }
             }
         }catch(RuntimeException|LinkageError ignored){}

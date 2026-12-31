@@ -80,8 +80,15 @@ public class PortraitSkinTest {
         assertEquals(0xff2e2018,b.getPixel(82,70)); // brow hair stays dark
         // Skin next to the brow is still whitened: no blocked-out brow patch.
         assertTrue(Color.green(b.getPixel(82,64))>Color.green(SKIN));
-        assertEquals(SKIN,b.getPixel(120,169)); // lips
-        assertEquals(SKIN,b.getPixel(45,40));   // inside bounds but outside the mesh
+        // Lips are no longer cut out of the whitening core: on this uniform-skin fixture the
+        // lip polygon is indistinguishable from skin, so it lightens with it. On real photos
+        // the per-pixel brightness gate keeps dark lip colour while highlights lighten.
+        assertTrue(Color.green(b.getPixel(120,169))>Color.green(SKIN));
+        // The whitening core deliberately extends past the mesh top (hairline band, the
+        // forehead-streak fix); on this uniform-skin fixture every gate passes, so the band
+        // lightens with the face. On real photos the colour/brightness gates keep hair dark.
+        assertTrue(Color.green(b.getPixel(45,40))>=Color.green(SKIN));
+        assertEquals(SKIN,b.getPixel(4,4));     // far background stays untouched
     }
 
     @Test public void bodyWhiteningMatchesFaceWithoutDoubleLift(){
@@ -101,7 +108,7 @@ public class PortraitSkinTest {
         }
         Recipe p=new Recipe();
         p.face[Recipe.WHITEN]=100;
-        Portrait.apply(b,p,Collections.singletonList(face(0,240)),new BodySkin.Mask(24,24,body),()->false);
+        Portrait.apply(b,p,Collections.singletonList(face(0,240)),new BodySkin.Mask(24,24,body,new float[24*24]),()->false);
         int armPixel=b.getPixel(230,150), facePixel=b.getPixel(72,130);
         assertTrue(Color.green(armPixel)>Color.green(SKIN));
         assertTrue("body and face whitening should match",Math.abs(Color.green(armPixel)-Color.green(facePixel))<=2);

@@ -38,7 +38,7 @@ final class Portrait {
     private static final int AXIS_L=234,AXIS_R=454,NOSE_L=98,NOSE_R=327;
     // Max displacement at 100%: slim roughly halves the cheek contour's inset, nose only nudges
     // the alar wings. Larger factors pinch the cheeks or squeeze the nose flat.
-    private static final float LENS_FACTOR=0.26f,SLIM_FACTOR=0.095f,NOSE_FACTOR=0.30f,CHIN_FACTOR=0.20f;
+    private static final float LENS_FACTOR=0.26f,SLIM_FACTOR=0.095f,NOSE_FACTOR=0.16f,CHIN_FACTOR=0.20f;
     // Put part of the fine pore-scale luminance back after smoothing so 100% evens tone without
     // wiping texture (frequency-separation style, like dedicated retouching apps).
     private static final float TEXTURE_KEEP=0.9f;
@@ -67,12 +67,18 @@ final class Portrait {
         for(int i=0;i<amount.length;i++)amount[i]=Math.max(0,Math.min(100,p.face[i]));
         int w=b.getWidth(),h=b.getHeight();
         if(w<16 || h<16)return;
+        float[] whiteFoot=null;
+        if(amount[Recipe.WHITEN]>0 && body!=null){
+            int bf=bodyGridFactor(w,h);
+            whiteFoot=new float[((w+bf-1)/bf)*((h+bf-1)/bf)];
+        }
         if(faces!=null && (amount[Recipe.WHITEN]>0 || amount[Recipe.SMOOTH]>0 || amount[Recipe.ROSY]>0
                 || amount[Recipe.CLARITY]>0 || amount[Recipe.BLEMISH]>0))
-            for(Faces.Face f:faces)skin(b,amount,f,stop);
+            for(Faces.Face f:faces)skin(b,amount,f,body,whiteFoot,stop);
         // Body skin (neck, arms, hands) takes the same whitening so skin tone stays consistent
-        // with the face; it runs after the face pass and crossfades at the face outline.
-        if(amount[Recipe.WHITEN]>0 && body!=null)bodyWhiten(b,amount[Recipe.WHITEN]/100f,faces,body,stop);
+        // with the face; it runs after the face pass and steps aside where the face pass
+        // actually whitened (see bodyWhiten).
+        if(amount[Recipe.WHITEN]>0 && body!=null)bodyWhiten(b,amount[Recipe.WHITEN]/100f,whiteFoot,body,stop);
         if(faces==null || faces.isEmpty())return;
         Faces.Face target=p.targetFace(faces);
         if(target==null)return;
@@ -82,7 +88,7 @@ final class Portrait {
         if(amount[Recipe.LIP]>0)lips(b,target,amount[Recipe.LIP]/100f,stop);
         if(amount[Recipe.NOSE_HL]>0)noseShade(b,target,amount[Recipe.NOSE_HL]/100f,stop);
         if(amount[Recipe.SLIM]>0 || amount[Recipe.EYES]>0 || amount[Recipe.NOSE]>0 || amount[Recipe.CHIN]>0)
-            warp(b,target,amount,stop);
+            warp(b,target,amount,body,stop);
     }
 
     private static void check(BooleanSupplier stop){
@@ -90,6 +96,7 @@ final class Portrait {
     }
 
     private static float clamp01(float v){return v<0?0:Math.min(1,v);}
+    private static float ss(float v){v=clamp01(v);return v*v*(3f-2f*v);}
     private static int clamp(int v){return v<0?0:v>255?255:v;}
     private static float luma(float r,float g,float b){return r*.299f+g*.587f+b*.114f;}
     private static int luma(int r,int g,int b){return (54*r+183*g+19*b)>>8;}
@@ -138,8 +145,12 @@ final class Portrait {
                 // Smoothing and colour tints skip the brows entirely, but whitening must keep
                 // lightening the skin between and around brow hairs; those are protected per
                 // pixel instead (dark pixels are left alone), so no blocked-out brow patches.
+                // Lips stay in the whitening core for the same reason: excavating the lip
+                // polygon (plus its stroke) left an unwhitened ring of skin around the mouth.
+                // Lips themselves keep their colour through the skin-similarity keep gate and
+                // the per-pixel brightness gate below; only their specular highlights lighten.
                 for(int[] feature:pass==0?new int[][]{EYE_A,EYE_B,BROW_A,BROW_B,OUTER_LIPS}
-                        :new int[][]{EYE_A,EYE_B,OUTER_LIPS})
+                        :new int[][]{EYE_A,EYE_B})
                     canvas.drawPath(contour(f,feature,w,h,left,top,factor),pen);
                 grid.getPixels(coverage,0,lw,0,0,lw,lh);
             }finally{grid.recycle();}
@@ -168,10 +179,25 @@ final class Portrait {
         return n==0?null:new float[]{rg/n,gb/n};
     }
 
-    private static float similarity(float rg,float gb,float[] ref){
+    private static float similarity(float rg,float gb,float l,float[] ref){
         if(ref==null)return 0;
         float a=rg-ref[0],b=gb-ref[1];
-        return clamp01((2600-a*a-b*b)/2200f);
+        float sim=clamp01((2600-a*a-b*b)/2200f);
+        if(sim<1f && l>150f){
+            // Specular highlights keep the hue of skin but wash out its chroma, so the plain
+            // distance rejects them and leaves an unretouched patch on shiny foreheads. Accept
+            // bright pixels whose hue still matches the reference; only ever raises confidence,
+            // so hair and background (outside the mesh) are unaffected.
+            float mag2=rg*rg+gb*gb,ref2=ref[0]*ref[0]+ref[1]*ref[1];
+            if(mag2>1f && ref2>1f){
+                float hd=Math.abs(rg*ref[1]-gb*ref[0])/(float)Math.sqrt(mag2*ref2);
+                float hue=clamp01((.55f-hd)/.30f);
+                float bright=clamp01((l-150f)/40f);
+                float washed=clamp01(mag2/ref2*2f);
+                sim=Math.max(sim,hue*bright*washed);
+            }
+        }
+        return sim;
     }
 
     // The face-oval landmarks stop inside the hairline, so skin above the top arc is outside
@@ -197,16 +223,27 @@ final class Portrait {
 
     private static float foreheadSkin(float r,float g,float b,float[] ref){
         float l=luma(r,g,b);
-        float lo=ref[2]*.38f,hi=ref[2]*1.45f;
+        float lo=ref[2]*.38f,hi=ref[2]*1.85f;
         if(l<lo || l>hi)return 0;
         float k=1f/(l+8f);
         float d=Math.abs((r-g)*k-ref[0])+Math.abs((g-b)*k-ref[1]);
-        float chroma=clamp01((.16f-d)/.06f);
+        float chroma=clamp01((.18f-d)/.07f);
+        if(chroma<=0 && l>ref[2]*1.2f){
+            // Washed-out specular highlight: chroma is much weaker than the reference but the
+            // hue direction still matches skin. Judge the hue angle on unnormalised chroma.
+            float rg=r-g,gb=g-b;
+            float srg=ref[0]*(ref[2]+8f),sgb=ref[1]*(ref[2]+8f);
+            float mag2=rg*rg+gb*gb,ref2=srg*srg+sgb*sgb;
+            if(mag2>4f && ref2>4f){
+                float hd=Math.abs(rg*sgb-gb*srg)/(float)Math.sqrt(mag2*ref2);
+                if(hd<.40f)chroma=.8f;
+            }
+        }
         float light=clamp01((l-lo)/Math.max(1f,ref[2]*.12f));
         return chroma*light;
     }
 
-    private static void skin(Bitmap b,int[] amount,Faces.Face f,BooleanSupplier stop){
+    private static void skin(Bitmap b,int[] amount,Faces.Face f,BodySkin.Mask seg,float[] foot,BooleanSupplier stop){
         check(stop);
         int w=b.getWidth(), h=b.getHeight();
         int left=Math.max(0,(int)(f.left*w)),faceTop=Math.max(0,(int)(f.top*h));
@@ -216,10 +253,15 @@ final class Portrait {
         // Retain the original smoothing scale, but keep enough cells for small faces in groups.
         int factor=Math.max(1,Math.min(Math.round(Math.max(w,h)/320f),Math.round(Math.max(width,faceH)/128f)));
         // Skin above the mesh (upper forehead up to the hairline) is reached by padding the
-        // region upward; the colour gate decides exactly where it ends.
-        int top=Math.max(0,faceTop-Math.round(faceH*.21f));
+        // region upward; the colour gate decides exactly where it ends. 31% covers hairlines
+        // that sit clearly above the mesh top arc.
+        int top=Math.max(0,faceTop-Math.round(faceH*.31f));
         int height=Math.min(h,(int)Math.ceil(f.bottom*h))-top;
         int lw=(width+factor-1)/factor,lh=(height+factor-1)/factor,cells=lw*lh;
+        // Per-cell average of the whitening strength actually applied, splatted into the
+        // shared body-whitening footprint so bodyWhiten can avoid stacking on top of it.
+        float[] ksum=null;int[] kn=null;
+        if(foot!=null && amount[Recipe.WHITEN]>0){ksum=new float[cells];kn=new int[cells];}
         float[][] masks=skinMask(f,w,h,left,top,factor,lw,lh);
         float[] mask=masks[0], core=masks[1];
         float[] red=new float[cells],green=new float[cells],blue=new float[cells];
@@ -249,11 +291,17 @@ final class Portrait {
             cheekA=cheek((f.x[151]*w-left)/factor,(f.y[151]*h-top)/factor,lw,lh,mask,red,green,blue);
             if(cheekA==null)return;
         }
-        // Reference skin tone for extending above the mesh top, taken inside the top arc.
+        // Reference skin tone for extending above the mesh top, from a band clearly inside the
+        // forehead. The strip right below the top arc can be fringe hair on some photos, so two
+        // deeper candidate bands are sampled and the brighter (actual skin) one wins.
         float axisX=(f.x[234]+f.x[454])*w*.5f;
-        int topRow=(faceTop-top)/factor,bandRows=Math.max(1,Math.round(faceH*.12f/factor));
         int cx0=(int)((axisX-.35f*f.width()*w-left)/factor),cx1=(int)((axisX+.35f*f.width()*w-left)/factor)+1;
-        float[] forehead=foreheadRef(lw,lh,topRow,bandRows,cx0,cx1,core,red,green,blue);
+        float[] forehead=foreheadRef(lw,lh,(faceTop-top)/factor+Math.round(faceH*.08f/factor),
+                Math.max(1,Math.round(faceH*.16f/factor)),cx0,cx1,core,red,green,blue);
+        float[] forehead2=foreheadRef(lw,lh,(faceTop-top)/factor+Math.round(faceH*.16f/factor),
+                Math.max(1,Math.round(faceH*.20f/factor)),cx0,cx1,core,red,green,blue);
+        if(forehead2!=null && (forehead==null || forehead2[2]>forehead[2]))forehead=forehead2;
+        if(forehead!=null && forehead[2]<70f)forehead=null;
         float smooth=amount[Recipe.SMOOTH]/100f,white=amount[Recipe.WHITEN]/100f;
         float rosy=amount[Recipe.ROSY]/100f,clarity=amount[Recipe.CLARITY]/100f;
         float blemish=amount[Recipe.BLEMISH]/100f;
@@ -261,31 +309,91 @@ final class Portrait {
         float[] scratch=new float[cells];
         for(int i=0;i<cells;i++){
             float rg=red[i]-green[i],gb=green[i]-blue[i];
-            float skin=Math.max(similarity(rg,gb,cheekA),similarity(rg,gb,cheekB));
+            float skin=Math.max(similarity(rg,gb,luma(red[i],green[i],blue[i]),cheekA),
+                    similarity(rg,gb,luma(red[i],green[i],blue[i]),cheekB));
             float keep=skin*clamp01((luma(red[i],green[i],blue[i])-10f)/28f);
+            scratch[i]=keep;
             mask[i]*=keep;
             core[i]*=keep;
         }
-        if(forehead!=null){
-            // Extend the forehead wedge upward to the actual hairline: linear taper in width with
-            // height and a colour gate against the reference skin tone above.
-            float invW=1f/(f.width()*w),invH=1f/(f.height()*h),T_y=f.top*h;
-            for(int gy=0;gy<lh;gy++){
-                float py=top+(gy+.5f)*factor;
-                float v=(py-T_y)*invH;
-                if(v>0 || v<-.215f)continue;
-                float uMax=Math.max(.14f,.42f+1.2f*v);
-                float vg=clamp01((v+.205f)/.03f);
-                int base=gy*lw;
-                for(int gx=0;gx<lw;gx++){
-                    int i=base+gx;
-                    if(count[i]==0)continue;
-                    float u=(left+(gx+.5f)*factor-axisX)*invW;
-                    float ug=clamp01((uMax-Math.abs(u))/.08f);
-                    if(ug<=0)continue;
-                    float ext=vg*ug*foreheadSkin(red[i],green[i],blue[i],forehead);
-                    if(ext>mask[i])mask[i]=ext;
+        if(seg!=null){
+            // A turned or tilted head leaves part of the visible cheek outside the mesh
+            // outline (MediaPipe fits only the visible geometry), and the segmentation marks
+            // that strip face-skin, which bodyWhiten excludes - so neither pass covers it and
+            // an unwhitened band runs down the far side of the face. Extend the masks into
+            // segmentation-confirmed face skin, bounded by a margin around the mesh so the
+            // extension cannot reach ears, hair masses or the far jaw edge.
+            float minGX=Float.MAX_VALUE,maxGX=-Float.MAX_VALUE,minGY=Float.MAX_VALUE,maxGY=-Float.MAX_VALUE;
+            for(int j:OUTLINE){
+                float gx=(f.x[j]*w-left)/factor, gy=(f.y[j]*h-top)/factor;
+                if(gx<minGX)minGX=gx; if(gx>maxGX)maxGX=gx;
+                if(gy<minGY)minGY=gy; if(gy>maxGY)maxGY=gy;
+            }
+            float mrg=f.width()*w*.30f/factor;
+            int gx0=Math.max(0,(int)Math.floor(minGX-mrg)),gx1=Math.min(lw-1,(int)Math.ceil(maxGX+mrg));
+            int gy0=Math.max(0,(int)Math.floor(minGY-mrg)),gy1=Math.min(lh-1,(int)Math.ceil(maxGY+mrg));
+            for(int gy=gy0;gy<=gy1;gy++){
+                float sy=((gy+.5f)*factor+top)*seg.h/(float)h-.5f;
+                for(int gx=gx0;gx<=gx1;gx++){
+                    int i=gy*lw+gx;
+                    float sx=((gx+.5f)*factor+left)*seg.w/(float)w-.5f;
+                    float sf=sampleBilinear(seg.face,seg.w,seg.h,sx,sy);
+                    if(sf<.3f)continue;
+                    float ext=clamp01((sf-.3f)/.5f)*scratch[i];
                     if(ext>core[i])core[i]=ext;
+                    if(ext>mask[i])mask[i]=ext;
+                }
+            }
+        }
+        if(forehead!=null){
+            // Grow the mask upward from the top arc, column by column, while the cells stay
+            // skin: reaches the true hairline on any head pose. When the segmentation is
+            // available it decides skin vs hair directly (colour alone cannot on warm brown
+            // fringes); the colour gate only modulates confidence. Without segmentation the
+            // colour gate alone decides, with a smaller height cap and a rule against
+            // climbing temple hairline edges to stay conservative.
+            int maxUp=Math.max(1,Math.round(faceH*(seg!=null?.45f:.18f)/factor));
+            int capTop=Math.round(faceH*.22f/factor);
+            for(int gx=0;gx<lw;gx++){
+                int start=-1;
+                for(int gy=0;gy<lh;gy++){
+                    if(mask[gy*lw+gx]>0){start=gy;break;}
+                }
+                if(start<=0)continue;
+                if(seg==null && start>capTop)continue;
+                // The strict core has no outward stroke, so the stroke band right above the
+                // mesh edge carries mask but no core; whitening reads core, and without this
+                // fill it leaves an unwhitened stripe across the upper forehead.
+                for(int gy=start;gy<lh;gy++){
+                    int i=gy*lw+gx;
+                    if(mask[i]<=0)break;
+                    if(core[i]>=.5f)break;
+                    if(seg!=null){
+                        float px=left+(gx+.5f)*factor,py=top+(gy+.5f)*factor;
+                        int mx=Math.min(seg.w-1,Math.max(0,Math.round(px*seg.w/w)));
+                        int my=Math.min(seg.h-1,Math.max(0,Math.round(py*seg.h/h)));
+                        if(seg.face[my*seg.w+mx]<.3f)break;
+                    }
+                    if(core[i]<mask[i])core[i]=mask[i];
+                }
+                float ext=1f;
+                for(int k=1;k<=maxUp && start-k>=0;k++){
+                    int gy=start-k,i=gy*lw+gx;
+                    if(count[i]==0)break;
+                    float fs=foreheadSkin(red[i],green[i],blue[i],forehead);
+                    if(seg!=null){
+                        float px=left+(gx+.5f)*factor,py=top+(gy+.5f)*factor;
+                        int mx=Math.min(seg.w-1,Math.max(0,Math.round(px*seg.w/w)));
+                        int my=Math.min(seg.h-1,Math.max(0,Math.round(py*seg.h/h)));
+                        if(seg.face[my*seg.w+mx]<.3f)break;
+                        // Segmentation is authoritative for skin vs hair; the colour gate only
+                        // modulates, floored so one odd cell cannot dim the whole column.
+                        fs=Math.max(.7f,fs);
+                    }else if(fs<=0f)break;
+                    ext=fs;
+                    float e=ext*(1f-k/(maxUp+1f));
+                    if(e>mask[i])mask[i]=e;
+                    if(e>core[i])core[i]=e;
                 }
             }
         }
@@ -337,6 +445,22 @@ final class Portrait {
         float cAx=f.x[50]*w-left, cAy=f.y[50]*h-top, cBx=f.x[280]*w-left, cBy=f.y[280]*h-top;
         int bandH=Math.min(64,height);
         int[] pixels=new int[width*bandH];
+        // Cached original luma of the whole rect: the fine-blur halo of a band must read
+        // untouched pixels, otherwise every band boundary picks up the previous band's
+        // write-back and leaves a thin horizontal seam across the face.
+        float[] allLuma=null;
+        if(smooth>0 && (long)width*height<=10_000_000L){
+            allLuma=new float[width*height];
+            int[] cacheLine=new int[width];
+            for(int y=0;y<height;y++){
+                b.getPixels(cacheLine,0,width,left,top+y,width,1);
+                int off=y*width;
+                for(int x=0;x<width;x++){
+                    int c=cacheLine[x];
+                    allLuma[off+x]=luma(c>>16&255,c>>8&255,c&255);
+                }
+            }
+        }
         for(int y0=0;y0<height;y0+=bandH){
             check(stop);
             int rows=Math.min(bandH,height-y0);
@@ -349,11 +473,16 @@ final class Portrait {
                 int[] line=new int[width];
                 for(int ry=0;ry<lr;ry++){
                     int sy=Math.min(height-1,Math.max(0,y0+ry-halo));
-                    b.getPixels(line,0,width,left,top+sy,width,1);
                     int off=ry*width;
-                    for(int x=0;x<width;x++){
-                        int c=line[x];
-                        lum[off+x]=luma(c>>16&255,c>>8&255,c&255);
+                    if(allLuma!=null){
+                        int src=sy*width;
+                        for(int x=0;x<width;x++)lum[off+x]=allLuma[src+x];
+                    }else{
+                        b.getPixels(line,0,width,left,top+sy,width,1);
+                        for(int x=0;x<width;x++){
+                            int c=line[x];
+                            lum[off+x]=luma(c>>16&255,c>>8&255,c&255);
+                        }
                     }
                 }
                 float scale=1f/(halo*2+1);
@@ -392,14 +521,15 @@ final class Portrait {
                     int c=pixels[offset+x];
                     if((c>>>24)==0)continue;
                     float r=c>>16&255,g=c>>8&255,bl=c&255;
+                    float srcLuma=luma(r,g,bl);
                     if(factor>1){
                         // Reject fine coloured details that disappeared into a grid average.
-                        float sim=Math.max(similarity(r-g,g-bl,cheekA),similarity(r-g,g-bl,cheekB));
+                        float sim=Math.max(similarity(r-g,g-bl,srcLuma,cheekA),similarity(r-g,g-bl,srcLuma,cheekB));
                         m=Math.min(m,sim);
                         if(white>0)mt=Math.min(mt,sim);
                         if(m<=.003f && mt<=.003f)continue;
                     }
-                    float hf=0,srcLuma=luma(r,g,bl),spot=0;
+                    float hf=0,spot=0;
                     float sr=0,sg=0,sb=0;
                     if(detail){
                         sr=sRed[r0+a0]*wa+sRed[r0+a1]*wb+sRed[r1+a0]*wc+sRed[r1+a1]*wd;
@@ -416,7 +546,11 @@ final class Portrait {
                         }
                         // Keep part of the fine high-frequency detail so full strength still reads as
                         // skin with pores instead of a plastic smear.
+                        // Pixels brighter than their neighbourhood (oily highlights) are pulled
+                        // much more weakly, or smoothing drags them toward the hair above the
+                        // forehead and leaves a dark band on the shine.
                         float alpha=smooth*m*.62f/(1f+diff*diff/500f);
+                        if(diff>0f)alpha*=.35f;
                         r+=(br-r)*alpha;g+=(bg-g)*alpha;bl+=(bb-bl)*alpha;
                         if(fineLuma!=null){
                             float keep=TEXTURE_KEEP*alpha*(1f-.85f*spot);
@@ -438,9 +572,15 @@ final class Portrait {
                                 wRed[r0+a0]*wa+wRed[r0+a1]*wb+wRed[r1+a0]*wc+wRed[r1+a1]*wd,
                                 wGreen[r0+a0]*wa+wGreen[r0+a1]*wb+wGreen[r1+a0]*wc+wGreen[r1+a1]*wd,
                                 wBlue[r0+a0]*wa+wBlue[r0+a1]*wb+wBlue[r1+a0]*wc+wBlue[r1+a1]*wd);
-                        float wg=refL<8f?0f:clamp01((srcLuma-.68f*refL)/Math.max(6f,.20f*refL));
+                        float wg=refL<8f?0f:clamp01((srcLuma-.55f*refL)/Math.max(6f,.35f*refL));
                         float k=white*mt*wg;
-                        float lift=k*.11f*(255f-srcLuma);
+                        if(ksum!=null && k>.003f){
+                            ksum[(wy<.5f?r0:r1)+(ax<.5f?a0:a1)]+=k;
+                            kn[(wy<.5f?r0:r1)+(ax<.5f?a0:a1)]++;
+                        }
+                        // Base term makes bright highlights lighten too; pure (255-L) scaling
+                        // leaves shiny foreheads behind and they end up looking untouched.
+                        float lift=k*(.10f*(255f-srcLuma)+.03f*srcLuma);
                         float ds=1f-k*.12f;
                         r=srcLuma+lift+(r-srcLuma)*ds;
                         g=srcLuma+lift+(g-srcLuma)*ds;
@@ -459,6 +599,23 @@ final class Portrait {
             }
             b.setPixels(pixels,0,width,left,top+y0,width,rows);
         }
+        if(ksum!=null){
+            int bf=bodyGridFactor(w,h);
+            int fgw=(w+bf-1)/bf,fgh=(h+bf-1)/bf;
+            for(int gy=0;gy<lh;gy++){
+                int py=top+Math.min(height-1,Math.round((gy+.5f)*factor));
+                int by=Math.min(fgh-1,Math.max(0,(int)((py+.5f)/bf-.5f)));
+                for(int gx=0;gx<lw;gx++){
+                    int ci=gy*lw+gx;
+                    if(kn[ci]<=0)continue;
+                    float kavg=ksum[ci]/kn[ci];
+                    int px=left+Math.min(width-1,Math.round((gx+.5f)*factor));
+                    int bx=Math.min(fgw-1,Math.max(0,(int)((px+.5f)/bf-.5f)));
+                    int bi=by*fgw+bx;
+                    if(kavg>foot[bi])foot[bi]=kavg;
+                }
+            }
+        }
     }
 
     // Skin-weighted local tone. Starting from the face outline (without the brow cut-outs),
@@ -476,7 +633,13 @@ final class Portrait {
                 float[] ch=out[c];
                 for(int i=0;i<cells;i++)ch[i]=src[c][i]*w[i];
                 boxBlur(ch,lw,lh,radius,scratch);
-                for(int i=0;i<cells;i++)if(wb[i]>.0001f)ch[i]/=wb[i];
+                for(int i=0;i<cells;i++){
+                    // With barely any skin coverage nearby the normalised average explodes into
+                    // garbage (huge reference luma) and the luma gate then kills whitening in
+                    // the topmost flooded rows; fall back to the cell's own tone instead.
+                    if(wb[i]>.05f)ch[i]/=wb[i];
+                    else ch[i]=src[c][i];
+                }
             }
             if(pass==2)break;
             for(int i=0;i<cells;i++){
@@ -495,24 +658,11 @@ final class Portrait {
     // Body skin (neck, arms, hands, legs) gets the same luma lift as the face so touching skin
     // keeps one colour. The selfie-multiclass mask decides where skin is; the face outline is
     // crossfaded out because the face pass already whitens that area.
-    private static void bodyWhiten(Bitmap b,float white,List<Faces.Face> faces,BodySkin.Mask seg,BooleanSupplier stop){
+    private static void bodyWhiten(Bitmap b,float white,float[] foot,BodySkin.Mask seg,BooleanSupplier stop){
         check(stop);
         int w=b.getWidth(),h=b.getHeight();
-        int factor=Math.max(1,Math.round(Math.max(w,h)/360f));
+        int factor=bodyGridFactor(w,h);
         int gw=(w+factor-1)/factor,gh=(h+factor-1)/factor,cells=gw*gh;
-        float[] cover=new float[cells];
-        if(faces!=null && !faces.isEmpty()){
-            Bitmap grid=Bitmap.createBitmap(gw,gh,Bitmap.Config.ARGB_8888);
-            try{
-                Canvas c=new Canvas(grid);
-                Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
-                pen.setColor(Color.WHITE);
-                for(Faces.Face f:faces)c.drawPath(contour(f,OUTLINE,w,h,0,0,factor),pen);
-                int[] px=new int[cells];
-                grid.getPixels(px,0,gw,0,0,gw,gh);
-                for(int i=0;i<cells;i++)cover[i]=(px[i]&255)/255f;
-            }finally{grid.recycle();}
-        }
         float[] segW=new float[cells],skinW=new float[cells];
         for(int gy=0;gy<gh;gy++){
             float sy=((gy+.5f)*factor)*seg.h/(float)h-.5f;
@@ -520,8 +670,15 @@ final class Portrait {
             for(int gx=0;gx<gw;gx++){
                 float sx=((gx+.5f)*factor)*seg.w/(float)w-.5f;
                 float body=sampleBilinear(seg.body,seg.w,seg.h,sx,sy);
+                float face=sampleBilinear(seg.face,seg.w,seg.h,sx,sy);
                 segW[base+gx]=body;
-                skinW[base+gx]=body*Math.max(0f,1f-cover[base+gx]);
+                // Two things must not stack onto the body pass: the face-skin class itself,
+                // and pixels the face pass already whitened (its measured per-cell strength
+                // arrives in foot). A geometric face-oval cover was used before, but the mesh
+                // oval extends past what the face pass actually reaches — wherever a hand
+                // overlaps the oval (fingers in front of the chin) it left a face-shaped
+                // unwhitened hole that read as a dark band across the finger.
+                skinW[base+gx]=body*Math.max(0f,1f-foot[base+gx])*Math.max(0f,1f-face);
             }
         }
         // Cell tone, then a skin-weighted blur as the local body-skin brightness reference.
@@ -587,11 +744,15 @@ final class Portrait {
                     float lr=refL[r0+a0]*wa+refL[r0+a1]*wb+refL[r1+a0]*wc+refL[r1+a1]*wd;
                     if(lr<8f)continue;
                     // Stay off dark hair/straps and off bright clothes the mask may have caught.
-                    float low=clamp01((srcLuma-.68f*lr)/Math.max(6f,.20f*lr));
+                    // The low floor is generous: shadowed skin (between the fingers, under the
+                    // chin) must still lighten a little or it stands out as an unwhitened patch
+                    // next to the lit skin; hair and straps are already excluded by the
+                    // segmentation weight, so this gate only has to skip the darkest creases.
+                    float low=clamp01((srcLuma-.55f*lr)/Math.max(6f,.30f*lr));
                     float high=clamp01((1.55f*lr-srcLuma)/Math.max(6f,.18f*lr));
                     float k=white*sw*Math.min(low,high);
                     if(k<=.002f)continue;
-                    float lift=k*.11f*(255f-srcLuma);
+                    float lift=k*(.10f*(255f-srcLuma)+.03f*srcLuma);
                     float ds=1f-k*.12f;
                     r=srcLuma+lift+(r-srcLuma)*ds;
                     g=srcLuma+lift+(g-srcLuma)*ds;
@@ -602,6 +763,10 @@ final class Portrait {
             b.setPixels(pixels,0,w,0,y0,w,rows);
         }
     }
+
+    // Body-whitening grid scale, shared with the face pass so the whitening footprint the
+    // face pass reports can be sampled cell-for-cell by bodyWhiten.
+    private static int bodyGridFactor(int w,int h){return Math.max(1,Math.round(Math.max(w,h)/360f));}
 
     private static float sampleBilinear(float[] data,int w,int h,float x,float y){
         float fx=Math.min(w-1,Math.max(0,x)),fy=Math.min(h-1,Math.max(0,y));
@@ -755,6 +920,11 @@ final class Portrait {
                 float chroma=mx-mn;
                 float l=luma(r,g,bl);
                 float tooth=clamp01((62f-chroma)/26f)*clamp01((l-70f)/45f);
+                // Teeth are achromatic; lips keep a warm cast even in desaturated highlights
+                // (measured r-b: teeth 0-33, lips 40-85). Without this gate the whitening
+                // spilled onto the pink upper-lip highlight band right above the teeth.
+                float rb=r-bl;
+                tooth*=clamp01((42f-rb)/10f);
                 if(tooth<=0)continue;
                 float k=s*mask*tooth;
                 r+=(l-r)*k*.55f;g+=(l-g)*k*.55f;bl+=(l-bl)*k*.55f;
@@ -825,7 +995,18 @@ final class Portrait {
         float ux=dx/len, uy=dy/len, qx=-uy, qy=ux;
         float noseW=(float)Math.hypot((f.x[NOSE_R]-f.x[NOSE_L])*w,(f.y[NOSE_R]-f.y[NOSE_L])*h);
         if(noseW<4)return;
-        float hlR=noseW*.17f, sh0=noseW*.34f, sh1=noseW*.80f, reach=noseW*.86f;
+        float hlR=noseW*.17f, reach=noseW*.86f;
+        // Anchor each shadow to its own alar wing. A turned head puts the wings at very
+        // different lateral distances from the bridge line, and a symmetric band then lands
+        // on the cheek on one side and inside the nose on the other.
+        float[] sideSign=new float[2], sideD=new float[2];
+        for(int i2=0;i2<2;i2++){
+            int j=i2==0?NOSE_L:NOSE_R;
+            float rx=f.x[j]*w+.5f-nx0, ry=f.y[j]*h+.5f-ny0;
+            float lat=rx*qx+ry*qy;
+            sideSign[i2]=lat>0?1f:-1f;
+            sideD[i2]=Math.min(noseW*.90f,Math.max(noseW*.30f,Math.abs(lat)));
+        }
         int x0=Math.max(0,(int)Math.floor(Math.min(nx0,nx1)-reach));
         int x1=Math.min(w-1,(int)Math.ceil(Math.max(nx0,nx1)+reach));
         int y0=Math.max(0,(int)Math.floor(Math.min(ny0,ny1)-reach));
@@ -840,20 +1021,29 @@ final class Portrait {
             for(int x=x0;x<=x1;x++){
                 float rx=x+.5f-nx0, ry=y+.5f-ny0;
                 float t=(rx*ux+ry*uy)/len;
-                if(t<=-.05f || t>=1.08f)continue;
-                float lat=Math.abs(rx*qx+ry*qy);
-                if(lat>=sh1)continue;
-                float along=clamp01((t+.05f)/.12f)*clamp01((1.08f-t)/.18f);
+                if(t<=-.05f || t>=1.10f)continue;
+                float lat=rx*qx+ry*qy;
+                float alat=Math.abs(lat);
+                float along=ss((t+.05f)/.12f)*ss((1.10f-t)/.18f);
                 int c=px[row+x-x0];
                 float r=c>>16&255,g=c>>8&255,bl=c&255;
                 float l=luma(r,g,bl);
                 float add=0;
-                if(lat<hlR){
-                    float q=1f-lat/hlR;
+                if(alat<hlR){
+                    float q=1f-alat/hlR;
                     add=s*along*q*q*.20f*(255f-l);
-                } else if(lat>sh0){
-                    float u=(lat-sh0)/(sh1-sh0);
-                    add=-s*along*(float)Math.sin(u*Math.PI)*.18f*l;
+                } else {
+                    float sgn=lat>0?1f:-1f;
+                    for(int i2=0;i2<2;i2++){
+                        if(sideSign[i2]!=sgn)continue;
+                        float d=sideD[i2];
+                        float lo=d*.42f, hi=d*1.12f;
+                        if(alat<lo || alat>hi)continue;
+                        float u=(alat-lo)/(hi-lo);
+                        float shAlong=ss((t-.10f)/.20f)*ss((1.10f-t)/.18f);
+                        float bell=(float)Math.sin(u*Math.PI);
+                        add-=s*shAlong*bell*(float)Math.sqrt(bell)*.16f*l;
+                    }
                 }
                 if(add==0)continue;
                 r+=add;g+=add;bl+=add;
@@ -875,47 +1065,78 @@ final class Portrait {
 
     // ---- liquify ---------------------------------------------------------------------------
 
-    private static void warp(Bitmap b,Faces.Face f,int[] amount,BooleanSupplier stop){
+    private static void warp(Bitmap b,Faces.Face f,int[] amount,BodySkin.Mask seg,BooleanSupplier stop){
         int w=b.getWidth(), h=b.getHeight();
         float faceW=f.width()*w, faceH=f.height()*h;
         if(faceW<8 || faceH<8)return;
         float axis=(f.x[AXIS_L]+f.x[AXIS_R])*.5f*w;
         float slim=amount[Recipe.SLIM]/100f, big=amount[Recipe.EYES]/100f, nose=amount[Recipe.NOSE]/100f;
         float chin=amount[Recipe.CHIN]/100f;
+        // Jaw arc through the two jaw angles and the chin tip. Resting a hand (or anything)
+        // against the chin puts it right under this arc: without protection the slim/chin
+        // displacement field squeezes the hand. Skin classified body-skin below the arc is
+        // therefore eased out of the field; the neck edges beside the jaw angles stay in it,
+        // so the jaw-to-neck silhouette keeps blending.
+        float arcA=0,arcB=0,arcC=0;
+        {
+            float x1=f.x[172]*w, y1=f.y[172]*h, x2=f.x[152]*w, y2=f.y[152]*h, x3=f.x[397]*w, y3=f.y[397]*h;
+            float d1=(x1-x2)*(x1-x3), d2=(x2-x1)*(x2-x3), d3=(x3-x1)*(x3-x2);
+            arcA=y1/d1+y2/d2+y3/d3;
+            arcB=-y1*(x2+x3)/d1-y2*(x1+x3)/d2-y3*(x1+x2)/d3;
+            arcC=y1*x2*x3/d1+y2*x1*x3/d2+y3*x1*x2/d3;
+        }
+        float arcXA=f.x[172]*w, arcXB=f.x[397]*w;
         int cpCount=0;
         int maxCp=SLIM_IDX.length+32;
-        float[] cpx=new float[maxCp], cpy=new float[maxCp], cdx=new float[maxCp], cdy=new float[maxCp], cpr=new float[maxCp];
+        float[] cpx=new float[maxCp], cpy=new float[maxCp], cdx=new float[maxCp], cdy=new float[maxCp];
+        float[] cpr=new float[maxCp], cprY=new float[maxCp];
         if(slim>0){
-            float radius=faceW*.15f;
+            // Tall ellipses: the narrowing must blend into the neck below the jaw over a long
+            // distance, otherwise the jaw silhouette bends inward while the neck stays put and
+            // the two look disconnected at 100%.
+            float radius=faceW*.20f;
             for(int i=0;i<SLIM_IDX.length;i++){
                 int idx=SLIM_IDX[i];
                 float px=f.x[idx]*w, py=f.y[idx]*h;
                 float dx=(axis-px)*slim*SLIM_FACTOR*SLIM_WEIGHT[i];
                 if(Math.abs(dx)<.05f)continue;
-                cpx[cpCount]=px;cpy[cpCount]=py;cdx[cpCount]=dx;cdy[cpCount]=0;cpr[cpCount]=radius;cpCount++;
+                cpx[cpCount]=px;cpy[cpCount]=py;cdx[cpCount]=dx;cdy[cpCount]=0;
+                cpr[cpCount]=radius;cprY[cpCount]=radius*2.2f;cpCount++;
             }
         }
         if(nose>0){
-            float radius=faceW*.10f;
-            for(int idx:new int[]{NOSE_L,NOSE_R}){
-                float px=f.x[idx]*w, py=f.y[idx]*h;
-                float dx=(axis-px)*nose*NOSE_FACTOR;
-                if(Math.abs(dx)<.05f)continue;
-                cpx[cpCount]=px;cpy[cpCount]=py;cdx[cpCount]=dx;cdy[cpCount]=0;cpr[cpCount]=radius;cpCount++;
+            // Pair the alar landmarks and move both by the same amount toward each other,
+            // like the chin controls below. A turned or tilted head puts one wing much
+            // farther from the mesh axis than the other, and a distance-proportional push
+            // then melts one side of the nose into the cheek while the other barely moves.
+            // The factor stays small and the radius generous: a stronger push or a tight
+            // radius drags the nostril shape with it and reads as deformation at 100%.
+            float radius=faceW*.14f;
+            float lx=f.x[NOSE_L]*w, ly=f.y[NOSE_L]*h;
+            float rx=f.x[NOSE_R]*w, ry=f.y[NOSE_R]*h;
+            float dx=Math.max(0f,(rx-lx)*.5f)*nose*NOSE_FACTOR;
+            dx=Math.min(dx,radius*.45f);
+            if(dx>=.05f){
+                cpx[cpCount]=lx;cpy[cpCount]=ly;cdx[cpCount]=dx;cdy[cpCount]=0;
+                cpr[cpCount]=radius;cprY[cpCount]=radius;cpCount++;
+                cpx[cpCount]=rx;cpy[cpCount]=ry;cdx[cpCount]=-dx;cdy[cpCount]=0;
+                cpr[cpCount]=radius;cprY[cpCount]=radius;cpCount++;
             }
         }
         if(chin>0){
             // Pair each left/right landmark and move both by the same amount toward each other.
             // A tilted head puts the mesh axis off the true midline, and a distance-proportional
             // push then pulls one side much harder than the other, skewing the mouth.
-            float radius=faceW*.19f;
+            float radius=faceW*.24f;
             for(int i=0;i<CHIN_IDX.length;i+=2){
                 float lx=f.x[CHIN_IDX[i]]*w, ly=f.y[CHIN_IDX[i]]*h;
                 float rx=f.x[CHIN_IDX[i+1]]*w, ry=f.y[CHIN_IDX[i+1]]*h;
                 float dx=Math.max(0f,(rx-lx)*.5f)*chin*CHIN_FACTOR*CHIN_WEIGHT[i];
                 if(dx<.05f)continue;
-                cpx[cpCount]=lx;cpy[cpCount]=ly;cdx[cpCount]=dx;cdy[cpCount]=0;cpr[cpCount]=radius;cpCount++;
-                cpx[cpCount]=rx;cpy[cpCount]=ry;cdx[cpCount]=-dx;cdy[cpCount]=0;cpr[cpCount]=radius;cpCount++;
+                cpx[cpCount]=lx;cpy[cpCount]=ly;cdx[cpCount]=dx;cdy[cpCount]=0;
+                cpr[cpCount]=radius;cprY[cpCount]=radius*2f;cpCount++;
+                cpx[cpCount]=rx;cpy[cpCount]=ry;cdx[cpCount]=-dx;cdy[cpCount]=0;
+                cpr[cpCount]=radius;cprY[cpCount]=radius*2f;cpCount++;
             }
         }
         float[] lensCx=new float[2], lensCy=new float[2], lensR=new float[2];
@@ -935,7 +1156,8 @@ final class Portrait {
             }
         }
         if(cpCount==0 && lenses==0)return;
-        float margin=Math.max(faceW*.30f,faceH*.10f);
+        // Enough room for the tallest control ellipse plus its sampling offset.
+        float margin=Math.max(faceW*.52f,faceH*.12f);
         int x0=Math.max(0,(int)Math.floor(f.left*w-margin));
         int y0=Math.max(0,(int)Math.floor(f.top*h-margin));
         int x1=Math.min(w-1,(int)Math.ceil(f.right*w+margin));
@@ -969,11 +1191,12 @@ final class Portrait {
                         float dxs=0, dys=0, cover=0;
                         for(int i=0;i<cpCount;i++){
                             float ux=fx-cpx[i], uy=fy-cpy[i];
-                            float r2=cpr[i]*cpr[i];
-                            float d2=ux*ux+uy*uy;
-                            if(d2>=r2)continue;
-                            float t=1f-d2/r2;
-                            float wt=t*t;
+                            float vx=cpr[i], vy=cprY[i];
+                            // Anisotropic distance: smoothstep weight reaches zero with zero
+                            // slope at the rim, so no crease line is left behind.
+                            float t=1f-(ux*ux/(vx*vx)+uy*uy/(vy*vy));
+                            if(t<=0f)continue;
+                            float wt=t*t*(3f-2f*t);
                             dxs+=wt*cdx[i];dys+=wt*cdy[i];
                             cover+=wt;
                         }
@@ -981,6 +1204,19 @@ final class Portrait {
                             // Fall off to zero at each control circle's rim; only overlapping controls share by coverage.
                             float norm=cover>1f?cover:1f;
                             offX-=dxs/norm;offY-=dys/norm;
+                            // Ease body-skin under the chin arc out of the squeeze (see above).
+                            if(seg!=null){
+                                float bodyv=sampleBilinear(seg.body,seg.w,seg.h,
+                                        (fx+.5f)*seg.w/(float)w-.5f,(fy+.5f)*seg.h/(float)h-.5f);
+                                if(bodyv>.05f){
+                                    float yarc=arcA*fx*fx+arcB*fx+arcC;
+                                    float arc=ss((fy-yarc-20f)/70f)*ss((fx-arcXA+40f)/80f)*ss((arcXB+40f-fx)/80f);
+                                    if(arc>0f){
+                                        float gat=1f-.85f*Math.min(1f,bodyv)*arc;
+                                        offX*=gat;offY*=gat;
+                                    }
+                                }
+                            }
                         }
                     }
                     if(offX==0 && offY==0){out[row+xx]=src[yy*bw+xx];continue;}

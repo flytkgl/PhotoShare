@@ -86,6 +86,7 @@ public final class EditService extends Service {
         try{
             for(Photo p:AlbumMedia.scan(resolver,album.folder()))originals.put(p.ratingKey(),p);
             if(!AlbumMedia.hasWriteGrant(resolver,album.folder()))throw new IOException("请重新授权相册写入权限");
+            store.cleanupInterrupted(resolver,album);
             Uri out=EditStore.outputFolder(resolver,album.folder(),true);
             Imaging imaging=new Imaging(this);
             Watermarks watermarks=new Watermarks(this);
@@ -162,7 +163,8 @@ public final class EditService extends Service {
     static String progress(String album){return status.get(album);}
     private static void update(String id,String line){
         if(line==null)status.remove(id);else status.put(id,line);
-        AlbumSignals.editing(id);
+        // Clearing the progress is always followed by a folder change signal; emit only once.
+        if(line!=null)AlbumSignals.editing(id);
     }
     @Override public void onTimeout(int id,int type){stopSelf();}
     @Override public void onDestroy(){

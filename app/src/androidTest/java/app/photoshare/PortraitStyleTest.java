@@ -46,22 +46,41 @@ public class PortraitStyleTest {
     }
 
     @Test public void undoBatchRestoresZeroesButKeepsLaterManualAdjustment(){
-        Editor.Shot shot=new Editor.Shot(Uri.EMPTY,new Photo("test","test.jpg",1,1,null,null));
+        Shot shot=new Shot(Uri.EMPTY,new Photo("test","test.jpg",1,1,null,null));
         Recipe before=shot.committed;
         Recipe reference=new Recipe();
         reference.face[Recipe.SMOOTH]=58;
         reference.face[Recipe.EYES]=33;
-        new StyleSelection(reference).copy(reference,shot.settings);
-        shot.commit();
+        StyleSelection fields=new StyleSelection(reference);
+        fields.copy(reference,shot.settings);
+        EditHistory.commit(shot);
+        Recipe applied=new Recipe(shot.committed);
         shot.settings.face[Recipe.EYES]=19;
         shot.settings.faceIndex=1;
-        shot.commit();
-        shot.undoStyle(before);
+        EditHistory.commit(shot);
+        EditHistory.undoBatch(shot,before,applied,fields);
         assertEquals(0,shot.settings.face[Recipe.SMOOTH]);
         assertEquals(19,shot.settings.face[Recipe.EYES]);
         assertEquals(1,shot.settings.faceIndex);
         assertEquals(1,shot.past.size());
         assertFalse(shot.past.getLast().faceEdited());
+    }
+
+    @Test public void undoBatchKeepsManualAdjustmentAfterSingleUndo(){
+        Shot shot=new Shot(Uri.EMPTY,new Photo("test","test.jpg",1,1,null,null));
+        Recipe before=shot.committed;
+        Recipe reference=new Recipe();
+        reference.face[Recipe.SMOOTH]=58;
+        StyleSelection fields=new StyleSelection(reference);
+        fields.copy(reference,shot.settings);
+        EditHistory.commit(shot);
+        Recipe applied=new Recipe(shot.committed);
+        EditHistory.step(shot,false); // undo the batch on this photo only
+        shot.settings.tune[Recipe.CONTRAST]=25;
+        EditHistory.commit(shot);
+        EditHistory.undoBatch(shot,before,applied,fields);
+        assertEquals(25,shot.settings.tune[Recipe.CONTRAST]);
+        assertEquals(0,shot.settings.face[Recipe.SMOOTH]);
     }
 
     @Test public void legacyBrightEyesMigratesToTheEyeSlot() throws JSONException {

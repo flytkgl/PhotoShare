@@ -8,13 +8,9 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
-import java.io.FilterOutputStream;
-import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.PipedInputStream;
-import java.io.PipedOutputStream;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -24,7 +20,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
@@ -33,9 +28,6 @@ import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
-import java.util.zip.Deflater;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 final class ShareServer extends NanoHTTPD {
     static final String SHARE_PATH_PREFIX = "/photoshare/s/";
@@ -364,9 +356,9 @@ final class ShareServer extends NanoHTTPD {
             archives.release();
             return message(CONFLICT, "下载请求已存在或下载繁忙，请稍后重试。");
         }
-        ArchiveInput stream;
+        InputStream stream;
         try {
-            stream = new ArchiveInput(selected, archives, progress);
+            stream = PhotoArchive.open(selected, archives, progress);
         } catch (IOException | RuntimeException failure) {
             progress.finish(false);
             archives.release();
@@ -451,7 +443,7 @@ final class ShareServer extends NanoHTTPD {
         return response;
     }
 
-    private static String safeName(String name, String fallback) {
+    static String safeName(String name, String fallback) {
         String safe = name.replaceAll("[\\p{Cntrl}/\\\\:*?\"<>|]", "_")
                 .replaceAll("^[ .]+|[ .]+$", "");
         if (safe.isEmpty()) return fallback;
@@ -470,74 +462,6 @@ final class ShareServer extends NanoHTTPD {
     }
 
     private static final class BadRequest extends Exception {}
-
-    private static final class DeliveryResponse extends Response {
-        private final DownloadInput input;
-        private final Consumer<Boolean> onFinished;
-
-        DeliveryResponse(String contentType, InputStream input, long expected, Consumer<Boolean> onFinished) {
-            this(contentType, new DownloadInput(input, expected), onFinished);
-        }
-
-        private DeliveryResponse(String contentType, DownloadInput input, Consumer<Boolean> onFinished) {
-            super(OK, contentType, input, -1);
-            this.input = input;
-            this.onFinished = onFinished;
-        }
-
-        @Override protected void send(OutputStream outputStream) {
-            DownloadOutput output = new DownloadOutput(outputStream);
-            boolean complete = false;
-            try {
-                super.send(output);
-                complete = input.complete && !output.failed;
-            } finally {
-                onFinished.accept(complete);
-            }
-        }
-    }
-
-    private static final class DownloadInput extends FilterInputStream {
-        private final long expected;
-        private long bytes;
-        private boolean complete;
-
-        DownloadInput(InputStream stream, long expected) {
-            super(stream);
-            this.expected = expected;
-        }
-
-        @Override public int read(byte[] buffer, int offset, int length) throws IOException {
-            int count = in.read(buffer, offset, length);
-            if (count > 0) bytes += count;
-            if (count == -1) {
-                if (expected > 0 && bytes != expected) throw new IOException("Photo changed during download");
-                complete = true;
-            }
-            return count;
-        }
-    }
-
-    private static final class DownloadOutput extends FilterOutputStream {
-        private boolean failed;
-
-        DownloadOutput(OutputStream output) { super(output); }
-
-        @Override public void write(int value) throws IOException {
-            try { out.write(value); }
-            catch (IOException problem) { failed = true; throw problem; }
-        }
-
-        @Override public void write(byte[] buffer, int offset, int length) throws IOException {
-            try { out.write(buffer, offset, length); }
-            catch (IOException problem) { failed = true; throw problem; }
-        }
-
-        @Override public void flush() throws IOException {
-            try { out.flush(); }
-            catch (IOException problem) { failed = true; throw problem; }
-        }
-    }
 
     private static final class Connections implements AsyncRunner {
         private final Set<ClientHandler> clients = new HashSet<>();
@@ -564,98 +488,4 @@ final class ShareServer extends NanoHTTPD {
         }
     }
 
-    private static final class ArchiveInput extends PipedInputStream {
-        private volatile IOException failure;
-
-        ArchiveInput(List<Photo> photos, Semaphore archives, ArchiveProgress progress) throws IOException {
-            super(64 * 1024);
-            PipedOutputStream sink = new PipedOutputStream(this);
-            Thread producer = new Thread(() -> writeArchive(photos, archives, progress, sink), "PhotoShare ZIP");
-            producer.setDaemon(true);
-            producer.start();
-        }
-
-        @Override public int read(byte[] bytes, int offset, int length) throws IOException {
-            int count = super.read(bytes, offset, length);
-            if (count < 0 && failure != null) throw failure;
-            return count;
-        }
-
-        private void writeArchive(List<Photo> photos, Semaphore archives, ArchiveProgress progress,
-                                  PipedOutputStream sink) {
-            try (PipedOutputStream output = sink;
-                 ZipOutputStream zip = new ZipOutputStream(new FilterOutputStream(output) {
-                     @Override public void write(byte[] data, int offset, int length) throws IOException {
-                         if (failure != null) throw failure;
-                         out.write(data, offset, length);
-                     }
-                     @Override public void write(int value) throws IOException {
-                         if (failure != null) throw failure;
-                         out.write(value);
-                     }
-                 })) {
-                zip.setLevel(Deflater.NO_COMPRESSION);
-                try {
-                    Set<String> names = new HashSet<>();
-
-                    Set<String> finishedNames = new HashSet<>();
-                    boolean hasResults = photos.stream().anyMatch(Photo::finished);
-                    byte[] buffer = new byte[64 * 1024];
-                    for (Photo photo : photos) {
-                        try (InputStream image = photo.original().open()) {
-                            String folder = photo.finished() ? "成片/" : hasResults ? "原片/" : "";
-                            String name = uniqueName(photo.name(), photo.finished() ? finishedNames : names);
-                            ZipEntry entry = new ZipEntry(folder + name);
-                            if (photo.date() > 0) entry.setTime(photo.date());
-                            zip.putNextEntry(entry);
-                            int count;
-                            while ((count = image.read(buffer)) != -1) {
-                                zip.write(buffer, 0, count);
-                                progress.bytes += count;
-                            }
-                            zip.closeEntry();
-                        }
-                        progress.packed++;
-                    }
-                } catch (IOException | RuntimeException problem) {
-                    failure = new IOException("无法完成相册下载", problem);
-                }
-            } catch (IOException problem) {
-                if (failure == null) failure = problem;
-            } finally {
-                archives.release();
-            }
-        }
-
-        private static String uniqueName(String filename, Set<String> names) {
-            String safe = safeName(filename, "photo");
-            if (names.add(safe.toLowerCase(Locale.ROOT))) return safe;
-            int dot = safe.lastIndexOf('.');
-            String stem = dot > 0 ? safe.substring(0, dot) : safe;
-            String extension = dot > 0 ? safe.substring(dot) : "";
-            int counter = 2;
-            while (true) {
-                String candidate = stem + " (" + counter++ + ")" + extension;
-                if (names.add(candidate.toLowerCase(Locale.ROOT))) return candidate;
-            }
-        }
-    }
-
-    private static final class ArchiveProgress {
-        private final int total;
-        private volatile int packed;
-        private volatile long bytes;
-        private volatile String state = "streaming";
-
-        ArchiveProgress(int total) { this.total = total; }
-
-        void finish(boolean complete) { state = complete ? "sent" : "failed"; }
-
-        boolean finished() { return !state.equals("streaming"); }
-
-        JSONObject json() throws JSONException {
-            return new JSONObject().put("state", state).put("total", total)
-                    .put("packed", packed).put("bytes", bytes);
-        }
-    }
 }

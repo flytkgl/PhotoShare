@@ -104,21 +104,7 @@ function applyAlbum(data, initial) {
     if (photo.editedFrom != null && selected.has(photo.id)) withdrawn.set(photo.id, photo.name);
   }
   items = data.photos;
-  photoIndexes.clear();
-  items.forEach((photo, index) => photoIndexes.set(photo.id, index));
-  masters.clear();
-  results.clear();
-  for (const photo of items) {
-    if (photo.editedFrom != null) {
-      results.set(photo.editedFrom, photo);
-      continue;
-    }
-
-    const partner = items[photoIndexes.get(photo.partner)];
-    if (photo.format === 'RAW' && partner) continue;
-    masters.set(photo.id, partner ? { ...photo, raw: partner } : photo);
-  }
-  captures = [...masters.values()];
+  indexAlbum();
   const counts = { all: captures.length, paired: results.size, plain: captures.length - results.size, finished: results.size };
   for (const button of versions.children) {
     button.querySelector('span').textContent = counts[button.dataset.version];
@@ -147,6 +133,25 @@ function applyAlbum(data, initial) {
   openCart.hidden = items.length === 0 && !withdrawn.size;
   renderGallery(Math.max(PHOTO_BATCH_SIZE, rendered));
   if (!initial && scroll > 0) window.scrollTo(0, scroll);
+}
+
+// RAW+JPG pairing: a RAW linked to a JPG is folded into the JPG master as `.raw`,
+// and finished renders are indexed by the id of the original they were edited from.
+function indexAlbum() {
+  photoIndexes.clear();
+  items.forEach((photo, index) => photoIndexes.set(photo.id, index));
+  masters.clear();
+  results.clear();
+  for (const photo of items) {
+    if (photo.editedFrom != null) {
+      results.set(photo.editedFrom, photo);
+      continue;
+    }
+    const partner = items[photoIndexes.get(photo.partner)];
+    if (photo.format === 'RAW' && partner) continue;
+    masters.set(photo.id, partner ? { ...photo, raw: partner } : photo);
+  }
+  captures = [...masters.values()];
 }
 
 function masterId(photo) {
@@ -197,22 +202,23 @@ function renderGallery(limit) {
   appendBatch(limit);
 }
 
-async function refreshAlbum() {
-  if (refreshing || album.hidden || document.hidden) return;
-  refreshing = true;
-  try {
-    const response = await fetch(`photos?rev=${encodeURIComponent(revision)}`);
-    if (response.status !== 200) return;
-    const data = await response.json();
-    if (!album.hidden) {
-      applyAlbum(data, false);
-      refreshRatings();
+async function refresh() {
+  if (album.hidden || document.hidden) return;
+  if (!refreshing) {
+    refreshing = true;
+    try {
+      const response = await fetch(`photos?rev=${encodeURIComponent(revision)}`);
+      if (response.status === 200) {
+        const data = await response.json();
+        if (!album.hidden) applyAlbum(data, false);
+      }
+    } catch (error) {
+      // A momentary loss of the local network leaves the existing gallery readable.
+    } finally {
+      refreshing = false;
     }
-  } catch (error) {
-    // A momentary loss of the local network leaves the existing gallery readable.
-  } finally {
-    refreshing = false;
   }
+  await refreshRatings();
 }
 
 async function refreshRatings() {
@@ -877,7 +883,4 @@ byId('zip-download').addEventListener('load', event => {
 
 byId('retry').addEventListener('click', loadAlbum);
 loadAlbum();
-setInterval(() => {
-  refreshAlbum();
-  refreshRatings();
-}, 4000);
+setInterval(refresh, 4000);

@@ -22,7 +22,7 @@ final class Preview extends View {
     private final float d;
     private final Runnable compare=this::beginCompare;
     private void beginCompare(){
-        if(!multi&&!dragging && handle==0 && editor.source!=null) {
+        if(!multi&&!dragging && handle==0 && editor.renderer.source!=null) {
             original=true;
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             invalidate();
@@ -44,7 +44,7 @@ final class Preview extends View {
         gestures=new GestureDetector(activity,new GestureDetector.SimpleOnGestureListener(){
             @Override public boolean onDown(MotionEvent e){return true;}
             @Override public boolean onSingleTapConfirmed(MotionEvent e){
-                if(!multi&&!dragging&&!original && editor.source!=null&&faceAt(e.getX(),e.getY())<0)
+                if(!multi&&!dragging&&!original && editor.renderer.source!=null&&faceAt(e.getX(),e.getY())<0)
                     editor.toggleOverlay();
                 return true;
             }
@@ -77,9 +77,9 @@ final class Preview extends View {
     }
     static float bound(float v,float min,float max){return Math.max(min,Math.min(max,v));}
     @Override protected void onDraw(Canvas c) {
-        Bitmap src=editor.source;
+        Bitmap src=editor.renderer.source;
         if(src==null || editor.current()==null) {
-            badge(c,editor.message,getWidth()/2f,getHeight()/2f);
+            badge(c,editor.renderer.message,getWidth()/2f,getHeight()/2f);
             return;
         }
         Recipe p=editor.current();
@@ -97,7 +97,7 @@ final class Preview extends View {
         safe.set(l,t,l+w,t+h);
         box.set(safe);
         if(framing) box.set(l+p.crop.left*w,t+p.crop.top*h,l+p.crop.right*w,t+p.crop.bottom*h);
-        Bitmap shown=original||editor.graded==null?src:editor.graded;
+        Bitmap shown=original||editor.renderer.graded==null?src:editor.renderer.graded;
         c.save();
         c.clipRect(safe);
         // The layout is in source coordinates even when the interactive bitmap is smaller.
@@ -234,7 +234,7 @@ final class Preview extends View {
         float width=bound((left?-1:1)*((x-safe.left)/safe.width()-ax),.06f,mx);
         float height=bound((top?-1:1)*((y-safe.top)/safe.height()-ay),.06f,my);
         if(p.ratio>0) {
-            float k=p.aspect(editor.source.getWidth(),editor.source.getHeight())*safe.height()/safe.width();
+            float k=p.aspect(editor.renderer.source.getWidth(),editor.renderer.source.getHeight())*safe.height()/safe.width();
             float max=Math.min(mx,my*k);
             width=bound((width+height*k)*.5f,Math.min(max,Math.max(.06f,.06f*k)),max);
             height=width/k;
@@ -243,7 +243,7 @@ final class Preview extends View {
     }
     @Override public boolean onTouchEvent(MotionEvent e) {
         Recipe p=editor.current();
-        if(editor.source==null||p==null||safe.width()<=0)return true;
+        if(editor.renderer.source==null||p==null||safe.width()<=0)return true;
         int action=e.getActionMasked();
         float x=e.getX(),y=e.getY();
         if(action==MotionEvent.ACTION_DOWN) {

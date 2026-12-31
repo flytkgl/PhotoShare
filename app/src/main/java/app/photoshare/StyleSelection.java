@@ -53,12 +53,15 @@ final class StyleSelection {
         for(int i=0;i<portrait.length;i++)if(portrait[i])target.face[i]=source.face[i];
         if(watermark)target.watermarkFrom(source);
     }
-    // As we replay later history, stop restoring a field once the user has edited it.
-    void retainUnchanged(Recipe previous,Recipe next){
-        if(!previous.sameFilter(next))filter=false;
-        for(int i=0;i<tune.length;i++)if(previous.tune[i]!=next.tune[i])tune[i]=false;
-        if(!previous.curves.same(next.curves))curves=false;
-        for(int i=0;i<portrait.length;i++)if(previous.face[i]!=next.face[i])portrait[i]=false;
-        if(!previous.sameWatermark(next))watermark=false;
+    // Restore a batch field only while it still holds the value the batch wrote; later manual
+    // adjustments (and even a single-photo undo) win.
+    void revertUnchanged(Recipe before,Recipe applied,Recipe current){
+        if(filter && current.sameFilter(applied))current.filterFrom(before);
+        for(int i=0;i<tune.length;i++)
+            if(tune[i] && current.tune[i]==applied.tune[i])current.tune[i]=before.tune[i];
+        if(curves && current.curves.same(applied.curves))current.curves=new Curves(before.curves);
+        for(int i=0;i<portrait.length;i++)
+            if(portrait[i] && current.face[i]==applied.face[i])current.face[i]=before.face[i];
+        if(watermark && current.sameWatermark(applied))current.watermarkFrom(before);
     }
 }

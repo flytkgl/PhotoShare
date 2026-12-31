@@ -60,12 +60,20 @@ final class EditStore extends SQLiteOpenHelper {
                 id==null?null:new String[]{id});
     }
     boolean pending(String id){return count(id)>0;}
+    /** Task conflicts are tracked per photo so another upload or batch cannot block this one. */
+    boolean pending(AlbumStore.Album album,String source){
+        return android.database.DatabaseUtils.longForQuery(getReadableDatabase(),
+                "SELECT count(*) FROM edits WHERE state='pending' AND album=? AND folder=? AND source=?",
+                new String[]{album.id(),folder(album),source})>0;
+    }
 
     void enqueue(AlbumStore.Album album,Map<String,String> changed) {
         SQLiteDatabase db=getWritableDatabase();
         db.beginTransaction();
         try {
-            if(pending(album.id()))throw new IllegalStateException("该相册还有一批成片正在生成");
+            for(String source:changed.keySet()){
+                if(pending(album,source))throw new IllegalStateException("这张照片正在生成成片，请稍后再保存");
+            }
             for(Map.Entry<String,String> entry:changed.entrySet()){
                 db.execSQL("INSERT OR IGNORE INTO edits(album,folder,source,recipe) VALUES(?,?,?,?)",
                         new Object[]{album.id(),folder(album),entry.getKey(),entry.getValue()});
@@ -191,6 +199,43 @@ final class EditStore extends SQLiteOpenHelper {
             // Keep original sharing available even if the separate directory becomes inaccessible.
         }
         return new AlbumEdits(edits,results);
+    }
+
+    /** Deletes leftover render outputs from interrupted batches that no edit row points to. */
+    int cleanupInterrupted(ContentResolver resolver,AlbumStore.Album album) {
+        Set<String> referenced=new HashSet<>();
+        try(Cursor rows=getReadableDatabase().rawQuery(
+                "SELECT output FROM edits WHERE album=? AND folder=? AND output IS NOT NULL",
+                new String[]{album.id(),folder(album)})){
+            while(rows.moveToNext()){
+                String output=rows.getString(0);
+                if(output==null)continue;
+                try{referenced.add(DocumentsContract.getDocumentId(Uri.parse(output)));}
+                catch(RuntimeException ignored){}
+            }
+        }
+        int removed=0;
+        try{
+            Uri out=outputFolder(resolver,album.folder(),false);
+            if(out==null)return 0;
+            List<String> stale=new ArrayList<>();
+            try(Cursor rows=resolver.query(AlbumMedia.children(out),
+                    new String[]{COLUMN_DOCUMENT_ID,COLUMN_DISPLAY_NAME},null,null,null)){
+                while(rows!=null && rows.moveToNext()){
+                    String id=rows.getString(0),name=rows.getString(1);
+                    if(name==null || !name.matches(".*_成片_[0-9a-f]{12}\\.jpg"))continue;
+                    if(!referenced.contains(id))stale.add(id);
+                }
+            }
+            for(String id:stale){
+                Uri file=DocumentsContract.buildDocumentUriUsingTree(out,id);
+                try{if(DocumentsContract.deleteDocument(resolver,file))removed++;}
+                catch(IOException|RuntimeException ignored){}
+            }
+        }catch(IOException|RuntimeException unavailable){
+            // Best effort: rendering continues even when the folder cannot be listed.
+        }
+        return removed;
     }
 
     static List<Photo> shared(Context app,AlbumStore.Album album)throws IOException{

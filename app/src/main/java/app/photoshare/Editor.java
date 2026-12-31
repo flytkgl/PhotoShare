@@ -19,7 +19,8 @@ public final class Editor extends Activity {
     static final int LOGO=11,IMPORT_LUT=12;
     static final int PRESETS=0,COLOR=1,CROP=2,MARK=3,CURVE=4;
     private static final int FILTERS=5;
-    private static final int[] TOOL_IDS={PRESETS,COLOR,FILTERS,CROP,MARK};
+    static final int PORTRAIT=6;
+    private static final int[] TOOL_IDS={PRESETS,COLOR,PORTRAIT,FILTERS,CROP,MARK};
     private static final int LIGHT=StyleSelection.LIGHT;
     private int colorGroup;
     private boolean filtering(){return tab==FILTERS;}
@@ -43,6 +44,8 @@ public final class Editor extends Activity {
     private List<Shot> reelShots(){return reviewing?review:shots;}
     int curveChannel;
     private CurvePanel curvePanel;
+    private int faceGroup;
+    private volatile List<Faces.Face> faces=Collections.emptyList();
     private FrameLayout stage;
     private LinearLayout header;
     private FrameLayout overlay;
@@ -53,7 +56,7 @@ public final class Editor extends Activity {
     private boolean reelOpen=true;
     private Curves savedCurves;
     private int returnTab;
-    private static final String[] TOOLS={"预设","调色","滤镜","构图","水印"};
+    private static final String[] TOOLS={"预设","调色","人像","滤镜","构图","水印"};
     static final class Shot {
         final Uri uri;
         final String identity, name;
@@ -64,6 +67,8 @@ public final class Editor extends Activity {
         Bitmap thumb;
         volatile boolean wanted;
         boolean loading;
+        volatile List<Faces.Face> faces=Collections.emptyList();
+        volatile boolean facesTried;
         // Keep only edit parameters, never image copies, in the per-photo timeline.
         Recipe committed=new Recipe();
         final ArrayDeque<Recipe> past=new ArrayDeque<>(),future=new ArrayDeque<>();
@@ -341,6 +346,8 @@ public final class Editor extends Activity {
             if(tab==CURVE && saved.containsKey("initialCurves"))
                 savedCurves=new Curves(saved.getBundle("initialCurves"));
             curveChannel=saved.getInt("curveChannel");
+            faceGroup=saved.getInt("faceGroup",0);
+            if(faceGroup<0 || faceGroup>1)faceGroup=0;
             if(saved.containsKey("adjustment")) {
                 adjust=saved.getInt("adjustment");
                 reelOpen=saved.getBoolean("reelOpen");
@@ -372,6 +379,7 @@ public final class Editor extends Activity {
             out.putBundle("initialCurves",first);
         }
         out.putInt("curveChannel",curveChannel);
+        out.putInt("faceGroup",faceGroup);
         out.putInt("adjustment",adjust);
         out.putBoolean("reelOpen",reelOpen);
         out.putBoolean("panelOpen",panelOpen);
@@ -703,7 +711,7 @@ public final class Editor extends Activity {
             button.addView(name,lp(-1,26));
             space(button,4);
             boolean edited=k==FILTERS?p.filterEdited():k==COLOR?hasTone(p):k==CROP?p.turns!=0||p.angle!=0||
-                    !p.crop.equals(new RectF(0,0,1,1)):k==MARK&&p.mark;
+                    !p.crop.equals(new RectF(0,0,1,1)):k==MARK?p.mark:k==PORTRAIT&&p.faceEdited();
             View indicator=new View(this);
             if(active || edited)indicator.setBackground(shape(active?ACCENT:TEXT,3,0));
             button.addView(indicator,lp(active?19:4,4));
@@ -738,7 +746,8 @@ public final class Editor extends Activity {
         }
         boolean shortScreen=height>0 && height<dp(540);
         int panelHeight=dp(tab==PRESETS?100:filtering()?(shortScreen?108:127):
-                tab==MARK?(shortScreen?148:158):tab!=COLOR?104:!adjusting()?76:whiteBalance()?142:96);
+                tab==MARK?(shortScreen?148:158):tab==PORTRAIT?(faceGroup==0?202:242):
+                tab!=COLOR?104:!adjusting()?76:whiteBalance()?142:96);
         if(controls.getLayoutParams().height!=panelHeight){
             controls.getLayoutParams().height=panelHeight;
             controls.requestLayout();
@@ -886,6 +895,7 @@ public final class Editor extends Activity {
         message="正在读取照片…";
         base=source=graded=pendingDetail=null;
         looks.clear();
+        faces=shots.get(pos).faces;
         sourceSide=0;
         preview.resetZoom();
         overlay.setVisibility(tab==CURVE?View.GONE:View.VISIBLE);
@@ -909,6 +919,10 @@ public final class Editor extends Activity {
                 ui.post(()->{
                     if(id!=selection)return;
                     source=b;base=quick;sourceSide=target;
+                    Shot currentShot=shots.get(index);
+                    faces=currentShot.faces;
+                    if((tab==PORTRAIT || currentShot.settings.faceEdited()) && !currentShot.facesTried)
+                        detectFaces(currentShot,b,id);
                     refreshHistogram();
                     render(false);
                     preview.invalidate();
@@ -972,18 +986,20 @@ public final class Editor extends Activity {
         Recipe p=current();
         if(source==null || p==null || busy)return;
         Bitmap full=pendingDetail!=null?pendingDetail:source;
-        if(!p.colorChanged()) {
+        if(!p.colorChanged() && !p.faceEdited()) {
             showFrame(full,null);
             return;
         }
         Bitmap input=fast?base:full;
         Recipe copy=new Recipe(p);
+        List<Faces.Face> faceSnapshot=faces;
         worker.execute(()->{
             if(seq!=request)return;
             Bitmap result=null;
             try{
                 result=input.copy(Bitmap.Config.ARGB_8888,true);
-                imaging.tone(copy).apply(result,()->seq!=request);
+                if(copy.colorChanged()) imaging.tone(copy).apply(result,()->seq!=request);
+                if(copy.faceEdited()) imaging.retouch(result,copy,faceSnapshot,()->seq!=request);
                 Bitmap ready=result;
                 ui.post(()->{
                     if(seq!=request){ ready.recycle();return; }
@@ -1039,6 +1055,7 @@ public final class Editor extends Activity {
         }
         if(tab==CROP || value==CROP)preview.resetZoom();
         tab=value;
+        if(tab==PORTRAIT)ensureFaces();
         overlay.setVisibility(tab==CURVE?View.GONE:View.VISIBLE);
         compact();
         navigation();
@@ -1428,7 +1445,7 @@ public final class Editor extends Activity {
         save.addView(plus,lp(65,56));
         space(save,6);
         save.addView(label("保存预设",12,ACCENT,true),lp(-1,18));
-        action(save,"保存当前调色为预设",this::savePreset);
+        action(save,"保存当前调色或人像为预设",this::savePreset);
         line.addView(save,lp(79,-1));gap(line,6);
         presetCard(line,"原始",new Recipe(),false,scroll);
         for(Map.Entry<String,Recipe> entry:library.custom.entrySet())
@@ -1439,7 +1456,7 @@ public final class Editor extends Activity {
     private void presetCard(LinearLayout line,String name,Recipe style,boolean custom,HorizontalScrollView bar){
         LinearLayout item=col();
         item.setGravity(Gravity.CENTER);
-        boolean selected=current().sameColor(style);
+        boolean selected=current().sameColor(style) && current().sameBeauty(style);
         ImageView tile=new ImageView(this);
         tile.setScaleType(ImageView.ScaleType.CENTER_CROP);
         tile.setBackground(shape(LINE,10,0));
@@ -1451,9 +1468,11 @@ public final class Editor extends Activity {
         TextView title=label(name,12,selected?ACCENT:SOFT,true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         item.addView(title,lp(-1,18));
-        action(item,"套用预设 "+name,()->{
-            if(current().sameColor(style))return;
+        action(item,"套用预设 "+name+(style.faceEdited()?"（含人像）":""),()->{
+            if(current().sameColor(style) && current().sameBeauty(style))return;
             current().colorFrom(style);
+            current().beautyFrom(style);
+            if(current().faceEdited())ensureFaces();
             panel();render(false);changed();
         });
         if(custom) {
@@ -1469,7 +1488,7 @@ public final class Editor extends Activity {
         if(selected)center(bar,item);
         Bitmap thumb=shots.get(index).thumb;
         if(thumb==null)return;
-        if(!style.colorChanged()){tile.setImageBitmap(thumb);return;}
+        if(!style.colorChanged() && !style.faceEdited()){tile.setImageBitmap(thumb);return;}
         renderTile(tile,style,thumb);
     }
     private void renderTile(ImageView tile,Recipe style,Bitmap thumb){
@@ -1480,7 +1499,18 @@ public final class Editor extends Activity {
             Bitmap sample=null;
             try {
                 sample=thumb.copy(Bitmap.Config.ARGB_8888,true);
-                imaging.tone(style).apply(sample,()->tileGeneration!=generation);
+                Recipe beauty=null;
+                List<Faces.Face> found=null;
+                if(style.faceEdited()){
+                    beauty=new Recipe();
+                    beauty.beautyFrom(style);
+                    Recipe cur=current();
+                    if(cur!=null)beauty.faceIndex=cur.faceIndex;
+                    Shot shot=cur==null?null:shots.get(index);
+                    found=shot!=null && shot.facesTried?shot.faces:Faces.get().detect(this,sample);
+                }
+                if(style.colorChanged()) imaging.tone(style).apply(sample,()->tileGeneration!=generation);
+                if(beauty!=null) Portrait.apply(sample,beauty,found,()->tileGeneration!=generation);
                 Bitmap ready=sample;
                 ui.post(()->{
                     if(!leaving&&generation==tileGeneration&&tile.isAttachedToWindow())tile.setImageBitmap(ready);
@@ -1492,12 +1522,13 @@ public final class Editor extends Activity {
         });
     }
     private void savePreset(){
-        if(current()==null || !current().colorChanged()){
-            toast("先在调色里调整照片，再保存预设");
+        if(current()==null || (!current().colorChanged() && !current().faceEdited())){
+            toast("先调整调色或人像，再保存预设");
             return;
         }
         Recipe style=new Recipe();
         style.colorFrom(current());
+        style.portraitFrom(current());
         EditText input=new EditText(this);
         input.setHint("预设名称");
         input.setText("我的预设 "+(library.custom.size()+1));
@@ -1507,7 +1538,7 @@ public final class Editor extends Activity {
         FrameLayout box=new FrameLayout(this);
         box.setPadding(dp(20),dp(6),dp(20),0);box.addView(input);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("保存预设")
-            .setMessage("保存调色、滤镜和曲线。可在拍摄页选择此预设自动修图。")
+            .setMessage("保存调色、滤镜、曲线和人像。可在拍摄页选择此预设自动修图。")
             .setView(box).setPositiveButton("保存",null).setNegativeButton("取消",null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             String name=input.getText().toString().trim();
@@ -1642,6 +1673,10 @@ public final class Editor extends Activity {
         bar.addView(line);
         if(tab==PRESETS){
             presetStrip();
+            return;
+        }
+        if(tab==PORTRAIT){
+            portraitPanel(p);
             return;
         }
         boolean filters=filtering();
@@ -1859,6 +1894,137 @@ public final class Editor extends Activity {
             p.wx=(k%3)*.5f; p.wy=(k/3)*.5f;
             panel();changed();
         }).show();
+    }
+    String portraitSummary(Recipe p){
+        if(!p.faceEdited())return "未启用";
+        StringBuilder text=new StringBuilder();
+        for(int i=0;i<Recipe.FACE_COUNT;i++){
+            if(p.face[i]<=0)continue;
+            if(text.length()>0)text.append(" · ");
+            text.append(Recipe.FACE_NAMES[i]).append(' ').append(p.face[i]);
+        }
+        return text.length()==0?"未启用":text.toString();
+    }
+    private void ensureFaces(){
+        if(source==null || shots.isEmpty() || leaving)return;
+        Shot shot=shots.get(index);
+        if(!shot.faces.isEmpty())faces=shot.faces;
+        if(!shot.facesTried)detectFaces(shot,source,selection);
+    }
+    private void detectFaces(Shot shot,Bitmap bitmap,int id){
+        if(bitmap==null || bitmap.isRecycled() || shot.facesTried || leaving)return;
+        shot.facesTried=true;
+        small.execute(()->{
+            List<Faces.Face> found=Faces.get().detect(this,bitmap);
+            ui.post(()->{
+                if(leaving)return;
+                shot.faces=found;
+                if(id!=selection || shots.isEmpty() || shots.get(index)!=shot)return;
+                faces=found;
+                if(tab==PORTRAIT)panel();
+                Recipe p=current();
+                if(p!=null && p.faceEdited())render(false);
+                preview.invalidate();
+            });
+        });
+    }
+    boolean facesPickable(){
+        return tab==PORTRAIT && panelOpen && faces!=null && faces.size()>1;
+    }
+    List<Faces.Face> faceList(){
+        List<Faces.Face> list=faces;
+        return list==null?Collections.<Faces.Face>emptyList():list;
+    }
+    void selectFace(int choice){
+        Recipe p=current();
+        if(p==null || faces==null || choice<0 || choice>=faces.size() || p.faceIndex==choice)return;
+        p.faceIndex=choice;
+        changed();
+        render(false);
+        if(tab==PORTRAIT)panel();
+        preview.invalidate();
+    }
+    private SeekBar sliderBar(){
+        SeekBar slider=new SeekBar(this);
+        slider.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        slider.setProgressBackgroundTintList(ColorStateList.valueOf(0xff3d434b));
+        slider.setThumbTintList(ColorStateList.valueOf(ACCENT));
+        slider.setSplitTrack(false);
+        return slider;
+    }
+    private void portraitPanel(Recipe p){
+        LinearLayout tabs=row();
+        tabs.setPadding(dp(10),0,dp(10),0);
+        String[] names={"肤质","塑形"};
+        for(int group=0;group<names.length;group++){
+            int value=group;
+            boolean active=faceGroup==value;
+            TextView chip=label(names[group],13,active?ACCENT:TEXT,true);
+            chip.setPadding(dp(13),0,dp(13),0);
+            chip.setBackground(shape(active?FADED:0xff262a31,17,active?0xff437762:0));
+            action(chip,names[group]+(active?"，已展开":"，展开"),()->{
+                if(faceGroup==value)return;
+                faceGroup=value;
+                compact();panel();
+            });
+            tabs.addView(chip,lp(-2,32));
+            gap(tabs,7);
+        }
+        TextView hint=label("",11,SOFT,false);
+        hint.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        if(faces!=null && faces.size()>1){
+            hint.setText("点预览中的人脸切换 · 第 "+(Math.min(faces.size()-1,Math.max(0,p.faceIndex))+1)+"/"+faces.size()+" 张");
+            hint.setTextColor(ACCENT);
+        } else if(faceGroup==1 && (faces==null || faces.isEmpty())){
+            hint.setText("未检测到人脸");
+        }
+        tabs.addView(hint,new LinearLayout.LayoutParams(0,dp(32),1));
+        controls.addView(tabs,lp(-1,34));
+        if(faceGroup==0){
+            for(int k=0;k<Recipe.SLIM;k++)faceSlider(p,k);
+        } else {
+            for(int k=Recipe.SLIM;k<Recipe.FACE_COUNT;k++)faceSlider(p,k);
+        }
+    }
+    private void faceSlider(Recipe p,int slot){
+        LinearLayout row=row();
+        gap(row,14);
+        TextView name=label(Recipe.FACE_NAMES[slot],13,TEXT,true);
+        TextView value=label("",13,ACCENT,true);
+        SeekBar slider=sliderBar();
+        row.addView(name,lp(64,40));
+        row.addView(slider,weight(40));
+        row.addView(value,lp(51,40));
+        gap(row,9);
+        controls.addView(row,lp(-1,40));
+        slider.setMax(100);
+        slider.setProgress(p.face[slot]);
+        slider.setContentDescription(Recipe.FACE_NAMES[slot]);
+        name.setTooltipText(Recipe.FACE_TIPS[slot]);
+        value.setText(p.face[slot]+"%");
+        action(value,"复位"+Recipe.FACE_NAMES[slot],()->{
+            if(p.face[slot]==0)return;
+            p.face[slot]=0;
+            slider.setProgress(0);
+            value.setText("0%");
+            render(false);changed();
+        });
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            private boolean tracking;
+            @Override public void onProgressChanged(SeekBar s,int i,boolean user){
+                if(!user||current()!=p)return;
+                p.face[slot]=i;
+                value.setText(i+"%");
+                render(tracking);
+                if(!tracking)changed();
+            }
+            @Override public void onStartTrackingTouch(SeekBar s){tracking=true;}
+            @Override public void onStopTrackingTouch(SeekBar s){
+                tracking=false;
+                if(current()!=p)return;
+                render(false);changed();
+            }
+        });
     }
     private void buildSlider(Recipe p,int k) {buildSlider(p,k,-1);}
     // mark: -1 regular control, 0 watermark opacity, 1 watermark size.

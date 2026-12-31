@@ -49,6 +49,7 @@ final class ColorPresets {
     void save(String name,Recipe source) {
         Recipe p=new Recipe();
         p.colorFrom(source);
+        p.portraitFrom(source);
         try {
             JSONObject data=encode(p);
             storage.edit().putString(name,data.toString()).apply();
@@ -68,6 +69,8 @@ final class ColorPresets {
             data.put("tune",new JSONArray(p.tune));
             for(int ch=0;ch<Curves.NAMES.length;ch++)
                 data.put("curve"+ch,new JSONArray(p.curves.points(ch)));
+            data.put("face",new JSONArray(p.face));
+            data.put("faceIndex",p.faceIndex);
         return data;
     }
     static Recipe decode(String json) throws JSONException {
@@ -99,6 +102,19 @@ final class ColorPresets {
             }
             p.curves.set(i,xy);
         }
+        JSONArray face=data.optJSONArray("face");
+        if(face!=null){
+            if(face.length()!=Recipe.FACE_COUNT)throw new JSONException("portrait");
+            for(int i=0;i<Recipe.FACE_COUNT;i++){
+                int n=face.getInt(i);
+                if(n<0 || n>100)throw new JSONException("portrait");
+                p.face[i]=n;
+            }
+        }
+        int auto=data.optInt("faceAuto",0);
+        if(auto<0 || auto>100)throw new JSONException("portrait");
+        Recipe.foldLegacyAuto(p.face,auto);
+        p.faceIndex=Math.max(0,Math.min(7,data.optInt("faceIndex",0)));
         return p;
     }
 }

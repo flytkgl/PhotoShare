@@ -2,6 +2,7 @@ package app.photoshare;
 
 import android.graphics.*;
 import android.view.*;
+import java.util.List;
 import java.util.Locale;
 
 final class Preview extends View {
@@ -13,8 +14,11 @@ final class Preview extends View {
     private final GestureDetector gestures;
     private float zoom=1, dx,dy, lastX,lastY;
     private boolean original, multi, dragging;
-    private int handle;
+    private int handle,facePressed=-1;
     private RectF mark;
+    private final Matrix faceInverse=new Matrix();
+    private float faceW,faceH;
+    private boolean faceOverlay;
     private final float d;
     private final Runnable compare=this::beginCompare;
     private void beginCompare(){
@@ -108,6 +112,7 @@ final class Preview extends View {
             c.restore();
         }
         c.restore();
+        drawFaces(c,placement,shown,p,original);
         if(framing&&!original) grid(c);
         if(original) badge(c,"原图",getWidth()/2f,25*d);
         else if(zoom>1.01f) badge(c,String.format(Locale.ROOT,"%.1f×",zoom),getWidth()-37*d,23*d);
@@ -121,6 +126,60 @@ final class Preview extends View {
         c.drawRoundRect(cx-r,cy-13*d,cx+r,cy+13*d,14*d,14*d,pen);
         pen.setColor(Color.WHITE);
         c.drawText(label,cx,cy-(pen.ascent()+pen.descent())*.5f,pen);
+    }
+    private void drawFaces(Canvas c,Matrix placement,Bitmap shown,Recipe p,boolean original){
+        faceOverlay=false;
+        if(original || !editor.facesPickable())return;
+        List<Faces.Face> list=editor.faceList();
+        if(list.size()<2)return;
+        int chosen=Math.max(0,Math.min(list.size()-1,p.faceIndex));
+        float sw=shown.getWidth(), sh=shown.getHeight();
+        faceW=sw;faceH=sh;
+        if(!placement.invert(faceInverse))return;
+        faceOverlay=true;
+        float[] pts=new float[8];
+        for(int i=0;i<list.size();i++){
+            Faces.Face f=list.get(i);
+            pts[0]=f.left*sw; pts[1]=f.top*sh;
+            pts[2]=f.right*sw; pts[3]=f.top*sh;
+            pts[4]=f.right*sw; pts[5]=f.bottom*sh;
+            pts[6]=f.left*sw; pts[7]=f.bottom*sh;
+            placement.mapPoints(pts);
+            Path path=new Path();
+            path.moveTo(pts[0],pts[1]);
+            path.lineTo(pts[2],pts[3]);
+            path.lineTo(pts[4],pts[5]);
+            path.lineTo(pts[6],pts[7]);
+            path.close();
+            boolean on=i==chosen;
+            pen.setStyle(Paint.Style.STROKE);
+            pen.setPathEffect(null);
+            pen.setStrokeWidth((on?2.2f:1.2f)*d);
+            pen.setColor(on?0xff95efd0:0x99ffffff);
+            c.drawPath(path,pen);
+            // Numbered handle at the first corner so users can tell which face is active.
+            float bx=pts[0], by=pts[1], r=9*d;
+            pen.setStyle(Paint.Style.FILL);
+            pen.setColor(on?0xff95efd0:0xb314171a);
+            c.drawCircle(bx,by,r,pen);
+            pen.setColor(on?0xff0c0e11:0xffffffff);
+            pen.setTextSize(11*d);
+            pen.setTextAlign(Paint.Align.CENTER);
+            c.drawText(String.valueOf(i+1),bx,by-(pen.ascent()+pen.descent())*.5f,pen);
+        }
+    }
+    private int faceAt(float x,float y){
+        if(!faceOverlay || !editor.facesPickable())return -1;
+        float[] pt={x,y};
+        faceInverse.mapPoints(pt);
+        if(faceW<=0 || faceH<=0)return -1;
+        float nx=pt[0]/faceW, ny=pt[1]/faceH;
+        List<Faces.Face> list=editor.faceList();
+        for(int i=0;i<list.size() && i<8;i++){
+            Faces.Face f=list.get(i);
+            if(nx>=f.left-.015f && nx<=f.right+.015f && ny>=f.top-.015f && ny<=f.bottom+.015f)return i;
+        }
+        return -1;
     }
     private void grid(Canvas c) {
         pen.setColor(0x9505080b);
@@ -192,6 +251,7 @@ final class Preview extends View {
             multi=dragging=false;
             lastX=x;lastY=y;
             handle=hit(x,y);
+            facePressed=faceAt(x,y);
             postDelayed(compare,275);
         } else if(action==MotionEvent.ACTION_POINTER_DOWN) {
             multi=true;
@@ -218,12 +278,16 @@ final class Preview extends View {
         }
         if(action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_CANCEL) {
             removeCallbacks(compare);
+            boolean wasOriginal=original;
             original=false;
             invalidate();
             if(dragging&&handle!=0){
                 if(handle==6)editor.markMoved();
                 else editor.changed();
+            } else if(!dragging && action==MotionEvent.ACTION_UP && !wasOriginal && !multi && facePressed>=0){
+                editor.selectFace(facePressed);
             }
+            facePressed=-1;
         }
         return true;
     }

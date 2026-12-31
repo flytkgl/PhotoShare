@@ -11,10 +11,16 @@ import java.util.function.BooleanSupplier;
 final class Imaging {
     static final ColorSpace SRGB=ColorSpace.get(ColorSpace.Named.SRGB);
     private final ContentResolver resolver;
+    private final Context app;
     final LutLibrary luts;
     Imaging(Context app) {
+        this.app=app.getApplicationContext();
         resolver=app.getContentResolver();
         luts=new LutLibrary(app);
+    }
+
+    void retouch(Bitmap b,Recipe p,java.util.List<Faces.Face> faces,BooleanSupplier stop){
+        Portrait.apply(b,p,faces,stop);
     }
 
     Tone tone(Recipe settings)throws IOException{
@@ -191,7 +197,10 @@ final class Imaging {
                 out=source;
                 source=null;
             }
+            // Detect on the already cropped frame so landmarks line up with the exported canvas.
+            java.util.List<Faces.Face> faces=p.faceEdited()?Faces.get().detect(app,out):null;
             if(p.colorChanged()) tone(p).apply(out,()->false);
+            if(p.faceEdited()) Portrait.apply(out,p,faces,()->false);
             if(p.mark) {
                 if(!p.logo.isEmpty() && logo==null) throw new IOException("水印图片加载失败");
                 p.watermark(new Canvas(out),new RectF(0,0,out.getWidth(),out.getHeight()),logo);

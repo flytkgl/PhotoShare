@@ -36,6 +36,17 @@ final class Recipe {
     boolean mark;
     int size=24, opacity=80;
     float wx=1,wy=1;
+    // Portrait: skin texture first, then local features and liquify. Index order is shared by UI and presets.
+    static final int SMOOTH=0,WHITEN=1,ROSY=2,CLARITY=3,SLIM=4,EYES=5,NOSE=6,BRIGHT=7,TEETH=8;
+    static final String[] FACE_NAMES={"磨皮","美白","红润","清晰","瘦脸","大眼","瘦鼻","亮眼","白牙"};
+    static final String[] FACE_TIPS={"柔化肤质  ·  保留边缘","提亮肤色  ·  减淡暗沉","增加好气色  ·  自然红润",
+            "还原纹理  ·  强化细节","收窄脸颊轮廓","放大双眼","收窄鼻翼","提亮眼神  ·  减淡黑眼圈",
+            "淡化牙黄"};
+    static final int FACE_COUNT=FACE_NAMES.length;
+    // Weights of the removed one-tap slider; kept to fold old presets and saved states into manual values.
+    private static final int[] LEGACY_AUTO={55,32,24,14,36,34,26,30,26};
+    int[] face=new int[FACE_COUNT];
+    int faceIndex;
 
     Recipe() {}
     Recipe(Recipe other) {
@@ -53,6 +64,26 @@ final class Recipe {
     void style(Recipe other) {
         colorFrom(other);
         watermarkFrom(other);
+        portraitFrom(other);
+    }
+    void portraitFrom(Recipe other) {
+        face=other.face.clone();
+        faceIndex=other.faceIndex;
+    }
+    void beautyFrom(Recipe other){face=other.face.clone();}
+    boolean sameBeauty(Recipe other){return java.util.Arrays.equals(face,other.face);}
+    boolean samePortrait(Recipe other){
+        return faceIndex==other.faceIndex && sameBeauty(other);
+    }
+    boolean faceEdited(){
+        for(int value:face)if(value!=0)return true;
+        return false;
+    }
+    /** Legacy one-tap value folded into manual slots, each clipped to the slider range. */
+    static void foldLegacyAuto(int[] face,int auto){
+        if(auto<=0)return;
+        for(int i=0;i<FACE_COUNT;i++)
+            face[i]=Math.min(100,Math.max(0,face[i])+Math.round(auto*LEGACY_AUTO[i]/100f));
     }
     void watermarkFrom(Recipe other) {
         logo=other.logo;
@@ -69,7 +100,7 @@ final class Recipe {
     boolean same(Recipe other) {
         return sameColor(other) &&
                 turns==other.turns && ratio==other.ratio && angle==other.angle && crop.equals(other.crop) &&
-                sameWatermark(other);
+                sameWatermark(other) && samePortrait(other);
     }
     boolean sameWatermark(Recipe other){
         return logo.equals(other.logo) && mark==other.mark &&
@@ -81,7 +112,7 @@ final class Recipe {
         return curves.edited();
     }
     boolean edited() {
-        return colorChanged() || mark || turns!=0 || angle!=0 || !crop.equals(new RectF(0,0,1,1));
+        return colorChanged() || mark || turns!=0 || angle!=0 || !crop.equals(new RectF(0,0,1,1)) || faceEdited();
     }
     String json() throws org.json.JSONException {
         return ColorPresets.encode(this).put("frame",new org.json.JSONArray(
@@ -114,6 +145,9 @@ final class Recipe {
         state.putParcelable("crop",new RectF(crop));
         state.putString("logo",logo);
         state.putBoolean("mark",mark);
+        state.putIntArray("face",face);
+        // Same layout as before: the first slot used to hold the one-tap value and is now always 0.
+        state.putIntArray("faceState",new int[]{0,faceIndex});
         return state;
     }
     Recipe(Bundle state) {
@@ -133,6 +167,13 @@ final class Recipe {
         crop=state.getParcelable("crop");
         logo=state.getString("logo","");
         mark=state.getBoolean("mark",false) && !logo.isEmpty();
+        int[] savedFace=state.getIntArray("face");
+        if(savedFace!=null && savedFace.length==FACE_COUNT)face=savedFace.clone();
+        int[] faceState=state.getIntArray("faceState");
+        if(faceState!=null && faceState.length==2){
+            foldLegacyAuto(face,Math.max(0,Math.min(100,faceState[0])));
+            faceIndex=Math.max(0,faceState[1]);
+        }
     }
     // A centered, rotated safe frame keeps empty corners out of both the preview and export.
     static final class Frame {

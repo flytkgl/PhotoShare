@@ -297,6 +297,8 @@ final class BatchPicker extends Dialog {
         list.addView(check(p.curves.edited()?"曲线":"曲线   ·  归零",fields.curves,on->fields.curves=on));
         list.addView(check(p.mark?"水印   "+editor.watermarkName(p):"水印   ·  未启用",
                 fields.watermark,on->fields.watermark=on));
+        list.addView(check(p.faceEdited()?"人像   "+editor.portraitSummary(p):"人像   ·  未启用",
+                fields.portrait,on->fields.portrait=on));
         ScrollView scroll=new ScrollView(editor);
         scroll.addView(list);
         AlertDialog dialog=new AlertDialog.Builder(editor).setTitle("套用内容").setView(scroll)

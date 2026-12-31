@@ -12,12 +12,13 @@ final class StyleSelection {
     static int[] parameters(int group){return group==LIGHT?LIGHT_KEYS:COLOR_KEYS;}
 
     final boolean[] tune=new boolean[Recipe.ADJUST.length];
-    boolean filter,curves,watermark;
+    boolean filter,curves,watermark,portrait;
 
     StyleSelection(Recipe source){
         for(int i=0;i<tune.length;i++)tune[i]=i!=Recipe.EXPOSURE && source.tune[i]!=0;
         filter=source.filterEdited();
         curves=source.curves.edited();
+        portrait=source.faceEdited();
     }
     int count(int group){
         int n=0;
@@ -25,7 +26,7 @@ final class StyleSelection {
         return n;
     }
     boolean empty(){
-        return !filter&&!curves&&!watermark&&count(LIGHT)+count(COLOR)==0;
+        return !filter&&!curves&&!watermark&&!portrait&&count(LIGHT)+count(COLOR)==0;
     }
     String summary(){
         List<String> names=new ArrayList<>();
@@ -33,6 +34,7 @@ final class StyleSelection {
         if(count(LIGHT)>0)names.add("光影");
         if(count(COLOR)>0)names.add("色彩");
         if(curves)names.add("曲线");
+        if(portrait)names.add("人像");
         if(watermark)names.add("水印");
         if(names.isEmpty())return "请选择参数";
         return String.join("、",names)+(tune[Recipe.EXPOSURE]?"":" · 保留各张曝光");
@@ -41,6 +43,7 @@ final class StyleSelection {
         if(filter)target.filterFrom(source);
         for(int i=0;i<tune.length;i++)if(tune[i])target.tune[i]=source.tune[i];
         if(curves)target.curves=new Curves(source.curves);
+        if(portrait)target.portraitFrom(source);
         if(watermark)target.watermarkFrom(source);
     }
     // As we replay later history, stop restoring a field once the user has edited it.
@@ -48,6 +51,7 @@ final class StyleSelection {
         if(!previous.sameFilter(next))filter=false;
         for(int i=0;i<tune.length;i++)if(previous.tune[i]!=next.tune[i])tune[i]=false;
         if(!previous.curves.same(next.curves))curves=false;
+        if(!previous.samePortrait(next))portrait=false;
         if(!previous.sameWatermark(next))watermark=false;
     }
 }

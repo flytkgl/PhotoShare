@@ -704,6 +704,7 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     stopServices(album);
+                    AutoEdit.choose(this,album.id(),null);
                     EditStore.get(this).forget(album.id());
                     releaseUnused(album.folder());
                     openAlbum(null);

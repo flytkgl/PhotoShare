@@ -61,7 +61,8 @@ record Photo(String key, String name, long date, long size, Opener original, Ren
         return count;
     }
 
-    String ratingKey() { return key + "\n" + date + "\n" + size; }
+    String ratingKey() { return ratingKey(key, date, size); }
+    static String ratingKey(String key,long date,long size) { return key + "\n" + date + "\n" + size; }
 
     boolean sameFile(Photo other) {
         return sameOriginal(other) && (partner == null ? other.partner == null

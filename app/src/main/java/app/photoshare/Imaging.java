@@ -11,7 +11,16 @@ import java.util.function.BooleanSupplier;
 final class Imaging {
     static final ColorSpace SRGB=ColorSpace.get(ColorSpace.Named.SRGB);
     private final ContentResolver resolver;
-    Imaging(ContentResolver r) { resolver=r; }
+    final LutLibrary luts;
+    Imaging(Context app) {
+        resolver=app.getContentResolver();
+        luts=new LutLibrary(app);
+    }
+
+    Tone tone(Recipe settings)throws IOException{
+        CubeLut cube=settings.lut.isEmpty()||settings.strength==0?null:luts.load(settings.lut);
+        return new Tone(settings,cube);
+    }
 
     Bitmap decode(Uri uri,int longSide,long pixelLimit,boolean mutable) throws IOException {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -35,13 +44,13 @@ final class Imaging {
         });
     }
     // Sample the input to the curves, including the current crop and earlier adjustments.
-    static int[][] histogram(Bitmap photo,Recipe settings){
+    int[][] histogram(Bitmap photo,Recipe settings)throws IOException{
         Recipe.Frame f=new Recipe.Frame(settings,photo.getWidth(),photo.getHeight());
         float factor=Math.min(1,420f/Math.max(f.rect.width(),f.rect.height()));
         int w=Math.max(1,Math.round(f.rect.width()*factor)), h=Math.max(1,Math.round(f.rect.height()*factor));
         Bitmap sample=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
         new Canvas(sample).drawBitmap(photo,f.map(photo,f.rect,new RectF(0,0,w,h)),new Paint(Paint.FILTER_BITMAP_FLAG));
-        if(settings.colorChanged())new Tone(settings).apply(sample,()->false);
+        if(settings.colorChanged())tone(settings).apply(sample,()->false);
         int[] pixels=new int[w*h];
         sample.getPixels(pixels,0,w,0,0,w,h);
         sample.recycle();
@@ -62,7 +71,11 @@ final class Imaging {
         final int[][] table=new int[3][256];
         final int saturation,vibrance,cosine,sine;
         final Curves.Map curves;
-        Tone(Recipe p) {
+        private final CubeLut cube;
+        private final float lutAmount;
+        Tone(Recipe p,CubeLut lut) {
+            cube=lut;
+            lutAmount=p.strength*.01f;
             curves=p.curves.edited()?new Curves.Map(p.curves):null;
             // exposure, contrast, highlights, shadows, temperature, saturation, tint, black level
             int[][] looks={{0,0,0,0,0,0,0,0},{9,7,-22,27,-4,8,-2,1},
@@ -133,6 +146,12 @@ final class Imaging {
                         g=limit(grey+((dg*amount+128)>>8));
                         blue=limit(grey+((db*amount+128)>>8));
                     }
+                    if(cube!=null){
+                        int mapped=cube.map(r,g,blue,lutAmount);
+                        r=mapped>>16;
+                        g=mapped>>8&255;
+                        blue=mapped&255;
+                    }
                     if(curves!=null){
                         r=curves.red[r];g=curves.green[g];blue=curves.blue[blue];
                         if(curves.light!=null){
@@ -172,7 +191,7 @@ final class Imaging {
                 out=source;
                 source=null;
             }
-            if(p.colorChanged()) new Tone(p).apply(out,()->false);
+            if(p.colorChanged()) tone(p).apply(out,()->false);
             if(p.mark) {
                 if(!p.logo.isEmpty() && logo==null) throw new IOException("水印图片加载失败");
                 p.watermark(new Canvas(out),new RectF(0,0,out.getWidth(),out.getHeight()),logo);

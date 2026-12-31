@@ -16,6 +16,17 @@ final class Recipe {
     static final String[] RATIOS={"自由","原比例","1:1","3:4","4:5","2:3","16:9","9:16"};
     static final float[] ASPECT={0,0,1,.75f,.8f,2f/3,16f/9,9f/16};
     int look, strength=75;
+    String lut="";
+    boolean hasFilter(){return look!=0 || !lut.isEmpty();}
+    boolean filterEdited(){return hasFilter() && strength>0;}
+    boolean sameFilter(Recipe other){
+        return look==other.look && strength==other.strength && lut.equals(other.lut);
+    }
+    void filterFrom(Recipe other){
+        look=other.look;
+        strength=other.strength;
+        lut=other.lut;
+    }
     int[] tune=new int[ADJUST.length];
     Curves curves=new Curves();
     int turns, ratio;
@@ -36,8 +47,7 @@ final class Recipe {
         angle=other.angle;
     }
     void colorFrom(Recipe other) {
-        look=other.look;
-        strength=other.strength;
+        filterFrom(other);
         tune=other.tune.clone();
         curves=new Curves(other.curves);
     }
@@ -56,7 +66,7 @@ final class Recipe {
         wy=other.wy;
     }
     boolean sameColor(Recipe other) {
-        return look==other.look && strength==other.strength &&
+        return sameFilter(other) &&
                 java.util.Arrays.equals(tune,other.tune) && curves.same(other.curves);
     }
     boolean same(Recipe other) {
@@ -69,7 +79,7 @@ final class Recipe {
                 dark==other.dark && size==other.size && opacity==other.opacity && wx==other.wx && wy==other.wy;
     }
     boolean colorChanged() {
-        if(look!=0 && strength>0) return true;
+        if(filterEdited()) return true;
         for(int v:tune) if(v!=0) return true;
         return curves.edited();
     }
@@ -99,6 +109,7 @@ final class Recipe {
     Bundle save() {
         Bundle state=new Bundle();
         state.putIntArray("settings",new int[]{look,strength,turns,ratio,size,opacity});
+        state.putString("lut",lut);
         state.putIntArray("tune",tune);
         curves.save(state);
         state.putFloatArray("frame",new float[]{angle,wx,wy});
@@ -110,6 +121,7 @@ final class Recipe {
         return state;
     }
     Recipe(Bundle state) {
+        lut=state.getString("lut","");
         int[] values=state.getIntArray("settings");
         look=values[0];strength=values[1];turns=values[2];ratio=values[3];
         size=values[4];opacity=values[5];

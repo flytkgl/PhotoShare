@@ -76,9 +76,16 @@ final class EditStore extends SQLiteOpenHelper {
         } finally { db.endTransaction(); }
     }
 
-    void fail(AlbumStore.Album album,String error){
-        getWritableDatabase().execSQL("UPDATE edits SET state='error',error=? WHERE album=? AND folder=? AND state='pending'",
-                new Object[]{error,album.id(),folder(album)});
+    // Several cameras can finish uploads while an earlier manual or automatic batch renders.
+    // Only claim a new source. An existing manual edit always wins.
+    boolean enqueueUpload(AlbumStore.Album album,String source,String recipe){
+        ContentValues row=new ContentValues();
+        row.put("album",album.id());
+        row.put("folder",folder(album));
+        row.put("source",source);
+        row.put("recipe",recipe);
+        row.put("state","pending");
+        return getWritableDatabase().insertWithOnConflict("edits",null,row,SQLiteDatabase.CONFLICT_IGNORE)!=-1;
     }
     record Job(String album,String folder,String source,String recipe) {}
     Job next(){

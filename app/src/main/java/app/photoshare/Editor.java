@@ -17,7 +17,7 @@ import java.util.concurrent.*;
 public final class Editor extends Activity {
     static final int PAPER=0xff171a20,BG=0xff0c0e11,TEXT=0xfff1f3f6,SOFT=0xffa3aab6,
             ACCENT=0xff95efd0,FADED=0xff203933,LINE=0xff30343b;
-    static final int LOGO=11;
+    static final int LOGO=11,IMPORT_LUT=12;
     static final int PRESETS=0,COLOR=1,CROP=2,MARK=3,CURVE=4;
     private static final int FILTERS=5;
     private static final int[] TOOL_IDS={PRESETS,COLOR,FILTERS,CROP,MARK};
@@ -123,7 +123,7 @@ public final class Editor extends Activity {
     int tab=COLOR;
     private boolean busy, detailLoading, leaving;
     private volatile long request;
-    private volatile int selection;
+    private volatile int selection, tileGeneration;
     private float d;
     private LinearLayout root,controls,nav;
     private FrameLayout strip;
@@ -308,7 +308,7 @@ public final class Editor extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         d=getResources().getDisplayMetrics().density;
-        imaging=new Imaging(getContentResolver());
+        imaging=new Imaging(this);
         getWindow().setStatusBarColor(Color.BLACK);
         getWindow().setBackgroundDrawable(new ColorDrawable(BG));
         getWindow().setNavigationBarColor(Color.BLACK);
@@ -447,10 +447,10 @@ public final class Editor extends Activity {
     private void pick(int kind) {
         if(busy)return;
         Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("image/*")
+                .setType(kind==IMPORT_LUT?"*/*":"image/*")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         try{ startActivityForResult(intent,kind); }
-        catch(ActivityNotFoundException failure){toast("未找到可用的相册");}
+        catch(ActivityNotFoundException failure){toast("未找到可用的文件选择器");}
     }
     @Override protected void onActivityResult(int kind,int result,Intent data) {
         super.onActivityResult(kind,result,data);
@@ -463,6 +463,10 @@ public final class Editor extends Activity {
         if(data.getData()!=null)uris.add(data.getData());
         uris.remove(null);
         if(uris.isEmpty())return;
+        if(kind==IMPORT_LUT){
+            importLut(uris.iterator().next());
+            return;
+        }
         if(kind==LOGO && current()!=null) {
             Uri uri=uris.iterator().next();
             try{getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);}
@@ -682,7 +686,7 @@ public final class Editor extends Activity {
             TextView name=label(TOOLS[i],15,active?ACCENT:SOFT,active);
             button.addView(name,lp(-1,26));
             space(button,4);
-            boolean edited=k==FILTERS?p.look!=0&&p.strength>0:k==COLOR?hasTone(p):k==CROP?p.turns!=0||p.angle!=0||
+            boolean edited=k==FILTERS?p.filterEdited():k==COLOR?hasTone(p):k==CROP?p.turns!=0||p.angle!=0||
                     !p.crop.equals(new RectF(0,0,1,1)):k==MARK&&p.mark;
             View indicator=new View(this);
             if(active || edited)indicator.setBackground(shape(active?ACCENT:TEXT,3,0));
@@ -963,13 +967,21 @@ public final class Editor extends Activity {
             Bitmap result=null;
             try{
                 result=input.copy(Bitmap.Config.ARGB_8888,true);
-                new Imaging.Tone(copy).apply(result,()->seq!=request);
+                imaging.tone(copy).apply(result,()->seq!=request);
                 Bitmap ready=result;
                 ui.post(()->{
                     if(seq!=request){ ready.recycle();return; }
                     showFrame(input,ready);
                 });
             }catch(CancellationException stop){if(result!=null)result.recycle();}
+            catch(java.io.IOException missing){
+                if(result!=null)result.recycle();
+                ui.post(()->{
+                    if(seq!=request || leaving)return;
+                    showFrame(input,null);
+                    toast(missing.getMessage());
+                });
+            }
             catch(OutOfMemoryError oom){
                 if(result!=null)result.recycle();
                 if(!fast) ui.post(()->{
@@ -998,7 +1010,7 @@ public final class Editor extends Activity {
             Recipe p=new Recipe();
             p.look=i;
             Bitmap b=thumb.copy(Bitmap.Config.ARGB_8888,true);
-            if(i!=0)new Imaging.Tone(p).apply(b,()->false);
+            if(i!=0)new Imaging.Tone(p,null).apply(b,()->false);
             looks.add(b);
         }
         if(filtering()||tab==PRESETS)panel();
@@ -1238,8 +1250,12 @@ public final class Editor extends Activity {
         int id=selection;
         small.execute(()->{
             if(id!=selection)return;
-            int[][] bins=Imaging.histogram(photo,settings);
-            ui.post(()->{if(panel==curvePanel && id==selection)panel.histogram(bins);});
+            try {
+                int[][] bins=imaging.histogram(photo,settings);
+                ui.post(()->{if(panel==curvePanel && id==selection)panel.histogram(bins);});
+            }catch(java.io.IOException error){
+                ui.post(()->{if(panel==curvePanel)toast(error.getMessage());});
+            }
         });
     }
     private boolean hasTone(Recipe p){
@@ -1427,7 +1443,7 @@ public final class Editor extends Activity {
         if(custom) {
             item.setOnLongClickListener(v->{
                 new AlertDialog.Builder(this).setTitle("删除预设「"+name+"」？")
-                    .setMessage("已套用的照片会保留当前效果。")
+                    .setMessage("已套用的照片保留当前效果。使用该预设的相册会关闭自动修图。")
                     .setNegativeButton("取消",null)
                     .setPositiveButton("删除",(dialog,k)->{library.remove(name);panel();}).show();
                 return true;
@@ -1438,14 +1454,25 @@ public final class Editor extends Activity {
         Bitmap thumb=shots.get(index).thumb;
         if(thumb==null)return;
         if(!style.colorChanged()){tile.setImageBitmap(thumb);return;}
-        int id=selection;
+        renderTile(tile,style,thumb);
+    }
+    private void renderTile(ImageView tile,Recipe style,Bitmap thumb){
+        // Discard stale card requests before parsing another large LUT.
+        int generation=tileGeneration;
         small.execute(()->{
-            if(id!=selection)return;
-            Bitmap sample=thumb.copy(Bitmap.Config.ARGB_8888,true);
+            if(generation!=tileGeneration || leaving)return;
+            Bitmap sample=null;
             try {
-                new Imaging.Tone(style).apply(sample,()->selection!=id);
-                ui.post(()->{if(!leaving&&id==selection&&tile.isAttachedToWindow())tile.setImageBitmap(sample);});
-            }catch(CancellationException stop){sample.recycle();}
+                sample=thumb.copy(Bitmap.Config.ARGB_8888,true);
+                imaging.tone(style).apply(sample,()->tileGeneration!=generation);
+                Bitmap ready=sample;
+                ui.post(()->{
+                    if(!leaving&&generation==tileGeneration&&tile.isAttachedToWindow())tile.setImageBitmap(ready);
+                    else ready.recycle();
+                });
+            }catch(java.io.IOException|CancellationException|OutOfMemoryError error){
+                if(sample!=null)sample.recycle();
+            }
         });
     }
     private void savePreset(){
@@ -1464,7 +1491,7 @@ public final class Editor extends Activity {
         FrameLayout box=new FrameLayout(this);
         box.setPadding(dp(20),dp(6),dp(20),0);box.addView(input);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("保存预设")
-            .setMessage("保存基础调色、滤镜和曲线，长按自定义预设可删除。")
+            .setMessage("保存调色、滤镜和曲线。可在拍摄页选择此预设自动修图。")
             .setView(box).setPositiveButton("保存",null).setNegativeButton("取消",null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             String name=input.getText().toString().trim();
@@ -1485,7 +1512,101 @@ public final class Editor extends Activity {
         panel();
         toast("已保存到本机");
     }
+    String filterName(Recipe p){
+        return p.lut.isEmpty()?Recipe.LOOKS[p.look]:imaging.luts.name(p.lut);
+    }
+    private void importLut(Uri uri){
+        if(busy)return;
+        progress=new AlertDialog.Builder(this).setMessage("正在读取并校验 LUT…")
+                .setCancelable(false).show();
+        Shot target=shots.isEmpty()?null:shots.get(index);
+        small.execute(()->{
+            try{
+                String key=imaging.luts.importCube(uri);
+                ui.post(()->{
+                    if(leaving)return;
+                    progress.dismiss();
+                    if(current()!=null && shots.get(index)==target && filtering() && !busy)chooseFilter(current(),0,key);
+                    else if(filtering() && current()!=null)panel();
+                    toast("已导入滤镜「"+imaging.luts.name(key)+"」");
+                });
+            }catch(Exception|OutOfMemoryError failure){
+                String message=failure instanceof java.io.IOException?failure.getMessage():null;
+                ui.post(()->{
+                    if(leaving)return;
+                    progress.dismiss();
+                    toast(message==null?"导入失败，请检查文件权限和剩余空间":message);
+                });
+            }
+        });
+    }
+    private void chooseFilter(Recipe p,int look,String lut){
+        if(p!=current())return;
+        if(p.look==look && p.lut.equals(lut) && p.strength>0)return;
+        if(!lut.isEmpty() || look==6)p.strength=100;
+        else if(!p.lut.isEmpty() || p.look==6 || p.strength==0)p.strength=75;
+        p.lut=lut;
+        p.look=look;
+        panel();render(false);changed();
+    }
+    private void filterStrip(LinearLayout line,HorizontalScrollView bar,Recipe p,int height){
+        int side=Math.min(53,Math.round(height/d)-24);
+        LinearLayout add=col();
+        add.setGravity(Gravity.CENTER);
+        View plus=new Glyph(this,6,ACCENT);
+        plus.setPadding(dp(12),dp(10),dp(12),dp(10));
+        plus.setBackground(shape(FADED,9,0xff40675c));
+        add.addView(plus,lp(56,side));
+        space(add,3);
+        add.addView(label("导入 LUT",11,ACCENT,true),lp(-1,15));
+        action(add,"导入 .cube 滤镜",()->pick(IMPORT_LUT));
+        line.addView(add,lp(64,-1));gap(line,5);
+        filterCard(line,bar,p,side,0,"",Recipe.LOOKS[0]);
+        for(Map.Entry<String,String> entry:imaging.luts.entries().entrySet())
+            filterCard(line,bar,p,side,0,entry.getKey(),entry.getValue());
+        for(int i=1;i<Recipe.LOOKS.length;i++)filterCard(line,bar,p,side,i,"",Recipe.LOOKS[i]);
+    }
+    private void filterCard(LinearLayout line,HorizontalScrollView bar,Recipe p,int side,int look,String key,String name){
+        boolean selected=p.look==look && key.equals(p.lut);
+        LinearLayout item=col();
+        item.setGravity(Gravity.CENTER);
+        ImageView tile=new ImageView(this);
+        tile.setBackground(shape(LINE,9,0));
+        tile.setForeground(shape(0,9,selected?ACCENT:0));
+        tile.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        tile.setClipToOutline(true);
+        int inset=dp(2);
+        tile.setPadding(inset,inset,inset,inset);
+        item.addView(tile,lp(56,side));
+        space(item,3);
+        TextView caption=label(name,11,selected?ACCENT:SOFT,true);
+        caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        caption.setSingleLine();
+        item.addView(caption,lp(-1,15));
+        action(item,"滤镜 "+name,()->chooseFilter(p,look,key));
+        if(key.isEmpty()){
+            if(look<looks.size())tile.setImageBitmap(looks.get(look));
+        }else{
+            Bitmap thumb=shots.get(index).thumb;
+            if(thumb!=null){
+                Recipe style=new Recipe();
+                style.lut=key;
+                style.strength=100;
+                renderTile(tile,style,thumb);
+            }
+            item.setOnLongClickListener(v->{
+                new AlertDialog.Builder(this).setTitle("从滤镜栏移除「"+name+"」？")
+                    .setMessage("本机会保留预设和已修照片使用的 LUT。重新导入同一文件可恢复显示。")
+                    .setNegativeButton("取消",null)
+                    .setPositiveButton("移除",(dialog,k)->{imaging.luts.hide(key);panel();}).show();
+                return true;
+            });
+        }
+        line.addView(item,lp(key.isEmpty()?61:78,-1));gap(line,4);
+        if(selected && (look!=0 || !key.isEmpty()))center(bar,item);
+    }
     private void panel(){
+        tileGeneration++;
         Recipe p=current();
         if(p==null)return;
         controls.removeAllViews();
@@ -1515,30 +1636,7 @@ public final class Editor extends Activity {
         int lineH=controlH-dp(53);
         controls.addView(bar,new LinearLayout.LayoutParams(-1,lineH));
         if(filters) {
-            for(int i=0;i<Recipe.LOOKS.length;i++) {
-                int pos=i;
-                LinearLayout item=col();
-                item.setGravity(Gravity.CENTER);
-                ImageView v=new ImageView(this);
-                v.setBackground(shape(LINE,9,0));
-                v.setForeground(shape(0,9,i==p.look?ACCENT:0));
-                v.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                v.setClipToOutline(true);
-                if(i<looks.size())v.setImageBitmap(looks.get(i));
-                int inset=dp(2);
-                v.setPadding(inset,inset,inset,inset);
-                item.addView(v,lp(56,Math.min(53,Math.round(lineH/d)-24)));
-                space(item,3);
-                item.addView(label(Recipe.LOOKS[pos],11,i==p.look?ACCENT:SOFT,true),lp(-1,15));
-                action(item,"滤镜 "+Recipe.LOOKS[i],()->{
-                    if(pos==6 || p.look==6) p.strength=pos==6?100:75;
-                    p.look=pos;
-                    if(p.strength==0)p.strength=75;
-                    panel();render(false);changed();
-                });
-                line.addView(item,lp(61,-1));gap(line,4);
-                if(i==p.look) center(bar,item);
-            }
+            filterStrip(line,bar,p,lineH);
         } else if(tab==CROP) {
             chip(line,"↻ 旋转",false,()->{
                 if(source==null)return;
@@ -1617,7 +1715,7 @@ public final class Editor extends Activity {
         controls.addView(row,lp(-1,46));
         int low=0,high=100,val;
         String what;
-        if(filtering()) {what="强度";val=p.look==0?0:p.strength;}
+        if(filtering()) {what="强度";val=p.hasFilter()?p.strength:0;}
         else if(adjusting()){
             what=Recipe.ADJUST[k];
             high=k==Recipe.HUE?180:100;
@@ -1632,11 +1730,11 @@ public final class Editor extends Activity {
         slider.setContentDescription(what);
         if(adjusting()) sliderLabel.setTooltipText(Recipe.TIPS[k]);
         sliderValue.setText(valueLabel(k,val));
-        slider.setEnabled((!filtering() || p.look!=0) && (tab!=MARK || p.mark));
+        slider.setEnabled((!filtering() || p.hasFilter()) && (tab!=MARK || p.mark));
         slider.setAlpha(slider.isEnabled()?1:.37f);
         action(sliderValue,"复位"+what,()->{
             if(!slider.isEnabled())return;
-            int reset=filtering()?75:tab==MARK?(wmControl==0?24:80):0;
+            int reset=filtering()?(p.lut.isEmpty()?75:100):tab==MARK?(wmControl==0?24:80):0;
             slider.setProgress(reset);
             setParameter(p,k,reset,false,sliderValue);
             changed();

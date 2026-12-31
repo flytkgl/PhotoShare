@@ -424,6 +424,54 @@ final class AlbumWorkbench {
         group.addView(button, activity.weighted(0));
     }
 
+    private void showAutoEdit(LinearLayout panel,AlbumStore.Album album){
+        String selected=AutoEdit.selected(activity,album.id());
+        LinearLayout row=activity.row();
+        TextView title=activity.text("自动修图",16,TEXT,true);
+        row.addView(title,activity.weighted(0));
+        android.widget.Switch toggle=new android.widget.Switch(activity);
+        toggle.setContentDescription("自动修图");
+        toggle.setChecked(selected!=null);
+        toggle.setOnClickListener(view->{
+            if(toggle.isChecked()){
+                toggle.setChecked(false);
+                chooseAutoPreset(album);
+            }else{
+                AutoEdit.choose(activity,album.id(),null);
+                activity.render();
+            }
+        });
+        row.addView(toggle,new LinearLayout.LayoutParams(-2,activity.dp(44)));
+        activity.add(panel,row,10);
+        TextView choose=activity.button(selected==null?"选择修图预设":"修图预设  ·  "+selected+"   ›",false,
+                v->chooseAutoPreset(album));
+        choose.setSingleLine(true);
+        choose.setEllipsize(TextUtils.TruncateAt.END);
+        activity.add(panel,choose,0);
+        String hint=selected==null?"选择预设后，仅处理本相册新收到的照片。可在修图页保存自己的预设。":
+                "FTP 收图后自动生成成片，保留原片。跳过 RAW，关闭后已排队的照片会继续处理。";
+        activity.add(panel,activity.text(hint,13,MUTED,false),7);
+    }
+    private void chooseAutoPreset(AlbumStore.Album album){
+        ColorPresets library=new ColorPresets(activity);
+        List<String> names=new ArrayList<>(library.custom.keySet());
+        names.addAll(library.defaults.keySet());
+        int selected=names.indexOf(AutoEdit.selected(activity,album.id()));
+        AlertDialog dialog=new AlertDialog.Builder(activity)
+                .setTitle("自动修图 · 选择预设")
+                .setSingleChoiceItems(names.toArray(new String[0]),selected,null)
+                .setNegativeButton("取消",null)
+                .setPositiveButton(selected<0?"启用":"确定",(a,b)->{
+                    int position=((AlertDialog)a).getListView().getCheckedItemPosition();
+                    if(position<0)return;
+                    AutoEdit.choose(activity,album.id(),names.get(position));
+                    activity.render();
+                }).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(selected>=0);
+        dialog.getListView().setOnItemClickListener((list,v,pos,item)->
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true));
+    }
     private void showCamera(LinearLayout screen, AlbumStore.Album album, CameraService.State camera) {
         CameraProfile profile = CameraProfile.load(activity);
         boolean own = album.id().equals(camera.album());
@@ -432,6 +480,7 @@ final class AlbumWorkbench {
         LinearLayout panel = activity.card();
         activity.add(panel, activity.text("相机 FTP", 21, TEXT, true), 0);
         if (folder != null && folder.error() == null) addSetting(panel, "收图文件夹", folder.path());
+        showAutoEdit(panel,album);
         if (profile == null) {
             activity.add(panel, activity.text("添加相机后，所有相册共用这套 FTP 参数。启动 FTP 的相册会接收照片。",
                     14, MUTED, false), 8);
@@ -493,6 +542,7 @@ final class AlbumWorkbench {
         }
         if (active && camera.host() != null) activity.addPowerHelp(panel);
         activity.add(screen, panel, 14);
+        showEditProgress(screen,album);
     }
 
     private void addSetting(LinearLayout panel, String label, String value) {

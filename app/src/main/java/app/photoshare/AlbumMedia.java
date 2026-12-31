@@ -163,7 +163,19 @@ final class AlbumMedia {
         return DocumentsContract.buildDocumentUriUsingTree(parent, DocumentsContract.getDocumentId(result));
     }
 
-    static String receive(ContentResolver resolver, Uri folder, String name, InputStream input, long expected)
+    record Upload(String name,Uri document) {
+        String sourceId(ContentResolver resolver)throws IOException{
+            // Match the DocumentsProvider metadata and canonical ID used in scan(), including renamed duplicates.
+            try(Cursor row=resolver.query(document,new String[]{COLUMN_LAST_MODIFIED,COLUMN_SIZE},null,null,null)){
+                if(row==null || !row.moveToFirst())throw new IOException("无法读取已接收的照片信息");
+                String key=DocumentsContract.buildDocumentUri(document.getAuthority(),
+                        DocumentsContract.getDocumentId(document)).toString();
+                return Photo.ratingKey(key,row.getLong(0),row.getLong(1));
+            }
+        }
+    }
+
+    static Upload receive(ContentResolver resolver, Uri folder, String name, InputStream input, long expected)
             throws IOException {
         if (!PhotoNames.validUpload(name)) throw new IOException("Unsupported photo name");
         Uri temporary = DocumentsContract.createDocument(resolver, directory(folder), "application/octet-stream",
@@ -187,7 +199,7 @@ final class AlbumMedia {
             if (total == 0 || (expected >= 0 && total != expected) || Thread.currentThread().isInterrupted()) {
                 throw new IOException("Incomplete upload");
             }
-            String saved = publishUpload(resolver, folder, temporary, name);
+            Upload saved = publishUpload(resolver, folder, temporary, name);
             published = true;
             return saved;
         } finally {
@@ -198,7 +210,7 @@ final class AlbumMedia {
         }
     }
 
-    private static synchronized String publishUpload(ContentResolver resolver, Uri folder, Uri temporary, String name)
+    private static synchronized Upload publishUpload(ContentResolver resolver, Uri folder, Uri temporary, String name)
             throws IOException {
         Set<String> names = new HashSet<>();
         try (Cursor rows = resolver.query(children(folder), new String[]{COLUMN_DISPLAY_NAME}, null, null, null)) {
@@ -215,7 +227,7 @@ final class AlbumMedia {
         }
         Uri saved = DocumentsContract.renameDocument(resolver, temporary, target);
         if (saved == null) throw new IOException("The provider could not finalize the upload");
-        return target;
+        return new Upload(target,saved);
     }
 
     private static InputStream open(ContentResolver resolver, Uri image) throws IOException {

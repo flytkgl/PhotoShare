@@ -253,7 +253,7 @@ final class BatchPicker extends Dialog {
         LinearLayout list=column();
         list.setPadding(dp(12),0,dp(12),0);
         list.addView(text("勾选的参数会覆盖目标值，未勾选的保留",12,SOFT),dims(-1,38));
-        list.addView(check("滤镜   "+Recipe.LOOKS[p.look]+(p.look==0?" · 清除": "  "+p.strength+"%"),
+        list.addView(check("滤镜   "+editor.filterName(p)+(!p.hasFilter()?" · 清除": "  "+p.strength+"%"),
                 fields.filter,on->fields.filter=on));
         for(int group:new int[]{StyleSelection.LIGHT,StyleSelection.COLOR}){
             String title=group==StyleSelection.LIGHT?"光影":"色彩";

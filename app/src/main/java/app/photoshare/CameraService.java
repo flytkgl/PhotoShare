@@ -152,7 +152,16 @@ public final class CameraService extends Service {
             private String saved;
 
             @Override public void save(String filename, InputStream input, long expectedBytes) throws IOException {
-                saved = AlbumMedia.receive(getContentResolver(), album.folder(), filename, input, expectedBytes);
+                AlbumMedia.Upload upload=AlbumMedia.receive(getContentResolver(),album.folder(),filename,input,expectedBytes);
+                saved=upload.name();
+                // A render failure must never turn an already published FTP upload into a 451 retry.
+                try{
+                    AutoEdit.received(CameraService.this,album,upload);
+                }catch(Exception | OutOfMemoryError error){
+                    Log.w("CameraService","Auto edit unavailable",error);
+                    main.post(()->android.widget.Toast.makeText(CameraService.this,
+                            "原片已保存，自动修图未启动，请到选片页检查",android.widget.Toast.LENGTH_LONG).show());
+                }
             }
 
             @Override public void close() {

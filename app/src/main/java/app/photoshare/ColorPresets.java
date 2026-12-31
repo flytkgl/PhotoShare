@@ -11,10 +11,12 @@ import org.json.JSONObject;
 
 final class ColorPresets {
     private final SharedPreferences storage;
+    private final Context app;
     final Map<String,Recipe> custom=new LinkedHashMap<>();
     final Map<String,Recipe> defaults=new LinkedHashMap<>();
 
     ColorPresets(Context context){
+        app=context.getApplicationContext();
         storage=context.getSharedPreferences("color_presets_v1",Context.MODE_PRIVATE);
         for(Map.Entry<String,?> entry:new TreeMap<>(storage.getAll()).entrySet()){
             try{
@@ -56,10 +58,12 @@ final class ColorPresets {
     void remove(String name){
         storage.edit().remove(name).apply();
         custom.remove(name);
+        AutoEdit.presetRemoved(app,name);
     }
     static JSONObject encode(Recipe p) throws JSONException {
             JSONObject data=new JSONObject();
             data.put("look",p.look);
+            if(!p.lut.isEmpty())data.put("lut",p.lut);
             data.put("strength",p.strength);
             data.put("tune",new JSONArray(p.tune));
             for(int ch=0;ch<Curves.NAMES.length;ch++)
@@ -70,6 +74,9 @@ final class ColorPresets {
         JSONObject data=new JSONObject(json);
         Recipe p=new Recipe();
         p.look=data.getInt("look");
+        p.lut=data.optString("lut","");
+        if(!p.lut.isEmpty() && (p.look!=0 || !p.lut.matches("[0-9a-f]{64}")))
+            throw new JSONException("LUT");
         p.strength=data.getInt("strength");
         if(p.look<0 || p.look>=Recipe.LOOKS.length || p.strength<0||p.strength>100)
             throw new JSONException("filter");

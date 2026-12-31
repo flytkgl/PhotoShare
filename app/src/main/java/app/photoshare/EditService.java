@@ -87,7 +87,7 @@ public final class EditService extends Service {
             for(Photo p:AlbumMedia.scan(resolver,album.folder()))originals.put(p.ratingKey(),p);
             if(!AlbumMedia.hasWriteGrant(resolver,album.folder()))throw new IOException("请重新授权相册写入权限");
             Uri out=EditStore.outputFolder(resolver,album.folder(),true);
-            Imaging imaging=new Imaging(resolver);
+            Imaging imaging=new Imaging(this);
             int position=0;
             for(Map.Entry<String,EditStore.Edit> entry:batch.entrySet()){
                 if(stopped)return;
@@ -134,7 +134,11 @@ public final class EditService extends Service {
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
         }catch(Exception|OutOfMemoryError e){
-            store.fail(album,"生成失败，请检查文件夹授权或存储空间");
+            // Do not mark newer uploads that arrived after this batch was read as failed.
+            for(Map.Entry<String,EditStore.Edit> entry:batch.entrySet()){
+                EditStore.Job job=new EditStore.Job(album.id(),EditStore.folder(album),entry.getKey(),entry.getValue().recipe());
+                store.complete(job,null,"生成失败，请检查文件夹授权或存储空间");
+            }
         }finally{
             update(album.id(),null);
             AlbumSignals.folderChanged(album.folder());

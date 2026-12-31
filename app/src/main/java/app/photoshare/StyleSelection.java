@@ -16,7 +16,7 @@ final class StyleSelection {
 
     StyleSelection(Recipe source){
         for(int i=0;i<tune.length;i++)tune[i]=i!=Recipe.EXPOSURE && source.tune[i]!=0;
-        filter=source.look!=0 && source.strength>0;
+        filter=source.filterEdited();
         curves=source.curves.edited();
     }
     int count(int group){
@@ -38,17 +38,14 @@ final class StyleSelection {
         return String.join("、",names)+(tune[Recipe.EXPOSURE]?"":" · 保留各张曝光");
     }
     void copy(Recipe source,Recipe target){
-        if(filter){
-            target.look=source.look;
-            target.strength=source.strength;
-        }
+        if(filter)target.filterFrom(source);
         for(int i=0;i<tune.length;i++)if(tune[i])target.tune[i]=source.tune[i];
         if(curves)target.curves=new Curves(source.curves);
         if(watermark)target.watermarkFrom(source);
     }
     // As we replay later history, stop restoring a field once the user has edited it.
     void retainUnchanged(Recipe previous,Recipe next){
-        if(previous.look!=next.look || previous.strength!=next.strength)filter=false;
+        if(!previous.sameFilter(next))filter=false;
         for(int i=0;i<tune.length;i++)if(previous.tune[i]!=next.tune[i])tune[i]=false;
         if(!previous.curves.same(next.curves))curves=false;
         if(!previous.sameWatermark(next))watermark=false;

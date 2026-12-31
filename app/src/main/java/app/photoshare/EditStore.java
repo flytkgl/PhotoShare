@@ -223,7 +223,7 @@ final class EditStore extends SQLiteOpenHelper {
                     new String[]{COLUMN_DOCUMENT_ID,COLUMN_DISPLAY_NAME},null,null,null)){
                 while(rows!=null && rows.moveToNext()){
                     String id=rows.getString(0),name=rows.getString(1);
-                    if(name==null || !name.matches(".*_成片_[0-9a-f]{12}\\.jpg"))continue;
+                    if(name==null || !name.matches(".*_成片_[0-9a-f]{8}-[0-9a-f]{3}\\.jpg"))continue;
                     if(!referenced.contains(id))stale.add(id);
                 }
             }

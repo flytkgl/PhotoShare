@@ -12,7 +12,13 @@
 | **访客网页相册** | **网页大图预览** |
 | <img src="docs/screenshots/web-gallery.png" alt="访客网页的照片缩略图列表" width="260"> | <img src="docs/screenshots/web-preview.png" alt="访客网页的大图预览和下载操作" width="260"> |
 
-截图中的二维码用于演示。示例照片来自 NASA 的公开影像。 [地球相册](https://nssdc.gsfc.nasa.gov/photo_gallery/photogallery-earth.html) · [地球与月球相册](https://nssdc.gsfc.nasa.gov/photo_gallery/photogallery-earthmoon.html) · [月球相册](https://science.nasa.gov/moon/image-galleries/)
+| 修图 · 预设 | 修图 · 人像 · 肤质 |
+| --- | --- |
+| <img src="docs/screenshots/android-preset.png" alt="修图页的预设面板，一键套用调色与人像" width="260"> | <img src="docs/screenshots/android-portrait-skin.png" alt="人像面板的肤质滑块：磨皮、美白、红润和清晰" width="260"> |
+| **修图 · 人像 · 塑形** | **修图 · 水印** |
+| <img src="docs/screenshots/android-portrait-shape.png" alt="人像面板的塑形滑块：瘦脸、大眼、瘦鼻、亮眼和白牙" width="260"> | <img src="docs/screenshots/android-watermark.png" alt="水印面板的卡片列表，内置图片水印、位置、透明度和大小" width="260"> |
+
+截图中的二维码用于演示。示例照片来自 NASA 的公开影像。 [地球相册](https://nssdc.gsfc.nasa.gov/photo_gallery/photogallery-earth.html) · [地球与月球相册](https://nssdc.gsfc.nasa.gov/photo_gallery/photogallery-earthmoon.html) · [月球相册](https://science.nasa.gov/moon/image-galleries/)；修图截图使用的宇航员照片来自 [scikit-image 收录的 NASA 公有领域影像](https://scikit-image.org/docs/stable/api/skimage.data.html#skimage.data.astronaut)。
 
 ## 安装和使用
 

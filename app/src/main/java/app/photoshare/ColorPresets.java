@@ -49,7 +49,7 @@ final class ColorPresets {
     void save(String name,Recipe source) {
         Recipe p=new Recipe();
         p.colorFrom(source);
-        p.portraitFrom(source);
+        p.beautyFrom(source);
         try {
             JSONObject data=encode(p);
             storage.edit().putString(name,data.toString()).apply();
@@ -70,8 +70,19 @@ final class ColorPresets {
             for(int ch=0;ch<Curves.NAMES.length;ch++)
                 data.put("curve"+ch,new JSONArray(p.curves.points(ch)));
             data.put("face",new JSONArray(p.face));
-            data.put("faceIndex",p.faceIndex);
         return data;
+    }
+    private static int[] portraitValues(JSONArray values,int count) throws JSONException {
+        if(values.length()!=count)throw new JSONException("portrait size");
+        int[] result=new int[count];
+        for(int i=0;i<count;i++){
+            Object value=values.get(i);
+            if(!(value instanceof Number))throw new JSONException("portrait value");
+            double n=((Number)value).doubleValue();
+            if(n<0 || n>100 || n!=(int)n)throw new JSONException("portrait value");
+            result[i]=(int)n;
+        }
+        return result;
     }
     static Recipe decode(String json) throws JSONException {
         JSONObject data=new JSONObject(json);
@@ -102,19 +113,14 @@ final class ColorPresets {
             }
             p.curves.set(i,xy);
         }
-        JSONArray face=data.optJSONArray("face");
-        if(face!=null){
-            if(face.length()!=Recipe.FACE_COUNT)throw new JSONException("portrait");
-            for(int i=0;i<Recipe.FACE_COUNT;i++){
-                int n=face.getInt(i);
-                if(n<0 || n>100)throw new JSONException("portrait");
-                p.face[i]=n;
-            }
+        if(data.has("face")){
+            p.face=portraitValues(data.getJSONArray("face"),Recipe.FACE_COUNT);
+        }else if(data.has("portrait")){
+            p.face=Recipe.fromLegacyPortrait(portraitValues(data.getJSONArray("portrait"),4));
         }
         int auto=data.optInt("faceAuto",0);
         if(auto<0 || auto>100)throw new JSONException("portrait");
         Recipe.foldLegacyAuto(p.face,auto);
-        p.faceIndex=Math.max(0,Math.min(7,data.optInt("faceIndex",0)));
         return p;
     }
 }

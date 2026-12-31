@@ -2,31 +2,38 @@ package app.photoshare;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /** The editor and the batch picker share the same parameter order. */
 final class StyleSelection {
-    static final int LIGHT=1, COLOR=2;
+    static final int LIGHT=1, COLOR=2, PORTRAIT=3;
     private static final int[] LIGHT_KEYS={Recipe.EXPOSURE,Recipe.CONTRAST,Recipe.HIGHLIGHTS,
             Recipe.SHADOWS,Recipe.MIDTONES,Recipe.WHITES,Recipe.BLACKS};
     private static final int[] COLOR_KEYS={Recipe.TEMPERATURE,Recipe.TINT,Recipe.VIBRANCE,Recipe.SATURATION,Recipe.HUE};
-    static int[] parameters(int group){return group==LIGHT?LIGHT_KEYS:COLOR_KEYS;}
+    private static final int[] PORTRAIT_KEYS=IntStream.range(0,Recipe.FACE_COUNT).toArray();
+    static int[] parameters(int group){
+        if(group==PORTRAIT)return PORTRAIT_KEYS;
+        return group==LIGHT?LIGHT_KEYS:COLOR_KEYS;
+    }
 
     final boolean[] tune=new boolean[Recipe.ADJUST.length];
-    boolean filter,curves,watermark,portrait;
+    final boolean[] portrait=new boolean[Recipe.FACE_COUNT];
+    boolean filter,curves,watermark;
 
     StyleSelection(Recipe source){
         for(int i=0;i<tune.length;i++)tune[i]=i!=Recipe.EXPOSURE && source.tune[i]!=0;
+        for(int i=0;i<portrait.length;i++)portrait[i]=source.face[i]!=0;
         filter=source.filterEdited();
         curves=source.curves.edited();
-        portrait=source.faceEdited();
     }
     int count(int group){
         int n=0;
-        for(int k:parameters(group))if(tune[k])n++;
+        boolean[] selected=group==PORTRAIT?portrait:tune;
+        for(int k:parameters(group))if(selected[k])n++;
         return n;
     }
     boolean empty(){
-        return !filter&&!curves&&!watermark&&!portrait&&count(LIGHT)+count(COLOR)==0;
+        return !filter&&!curves&&!watermark&&count(LIGHT)+count(COLOR)+count(PORTRAIT)==0;
     }
     String summary(){
         List<String> names=new ArrayList<>();
@@ -34,7 +41,7 @@ final class StyleSelection {
         if(count(LIGHT)>0)names.add("光影");
         if(count(COLOR)>0)names.add("色彩");
         if(curves)names.add("曲线");
-        if(portrait)names.add("人像");
+        if(count(PORTRAIT)>0)names.add("人像");
         if(watermark)names.add("水印");
         if(names.isEmpty())return "请选择参数";
         return String.join("、",names)+(tune[Recipe.EXPOSURE]?"":" · 保留各张曝光");
@@ -43,7 +50,7 @@ final class StyleSelection {
         if(filter)target.filterFrom(source);
         for(int i=0;i<tune.length;i++)if(tune[i])target.tune[i]=source.tune[i];
         if(curves)target.curves=new Curves(source.curves);
-        if(portrait)target.portraitFrom(source);
+        for(int i=0;i<portrait.length;i++)if(portrait[i])target.face[i]=source.face[i];
         if(watermark)target.watermarkFrom(source);
     }
     // As we replay later history, stop restoring a field once the user has edited it.
@@ -51,7 +58,7 @@ final class StyleSelection {
         if(!previous.sameFilter(next))filter=false;
         for(int i=0;i<tune.length;i++)if(previous.tune[i]!=next.tune[i])tune[i]=false;
         if(!previous.curves.same(next.curves))curves=false;
-        if(!previous.samePortrait(next))portrait=false;
+        for(int i=0;i<portrait.length;i++)if(previous.face[i]!=next.face[i])portrait[i]=false;
         if(!previous.sameWatermark(next))watermark=false;
     }
 }

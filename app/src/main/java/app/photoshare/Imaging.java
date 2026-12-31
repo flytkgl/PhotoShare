@@ -5,6 +5,7 @@ import android.graphics.*;
 import android.net.Uri;
 import android.os.Build;
 import java.io.*;
+import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 
@@ -19,8 +20,18 @@ final class Imaging {
         luts=new LutLibrary(app);
     }
 
-    void retouch(Bitmap b,Recipe p,java.util.List<Faces.Face> faces,BooleanSupplier stop){
-        Portrait.apply(b,p,faces,stop);
+    List<Faces.Face> detectFaces(Uri uri)throws IOException{
+        return detectFaces(uri,()->false);
+    }
+    // Identical orientation, resolution and tile positions for preview, zoom and export.
+    List<Faces.Face> detectFaces(Uri uri,BooleanSupplier stop)throws IOException{
+        Bitmap probe=decode(uri,1600,1600L*1600,false);
+        try{return Faces.get().detect(app,probe,stop);}
+        finally{probe.recycle();}
+    }
+    void adjust(Bitmap image,Recipe p,List<Faces.Face> faces,BooleanSupplier stop)throws IOException{
+        if(p.faceEdited())Portrait.apply(image,p,faces,stop);
+        if(p.colorChanged())tone(p).apply(image,stop);
     }
 
     Tone tone(Recipe settings)throws IOException{
@@ -50,12 +61,19 @@ final class Imaging {
         });
     }
     // Sample the input to the curves, including the current crop and earlier adjustments.
-    int[][] histogram(Bitmap photo,Recipe settings)throws IOException{
+    int[][] histogram(Bitmap photo,Recipe settings,List<Faces.Face> faces)throws IOException{
         Recipe.Frame f=new Recipe.Frame(settings,photo.getWidth(),photo.getHeight());
         float factor=Math.min(1,420f/Math.max(f.rect.width(),f.rect.height()));
         int w=Math.max(1,Math.round(f.rect.width()*factor)), h=Math.max(1,Math.round(f.rect.height()*factor));
         Bitmap sample=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
-        new Canvas(sample).drawBitmap(photo,f.map(photo,f.rect,new RectF(0,0,w,h)),new Paint(Paint.FILTER_BITMAP_FLAG));
+        Bitmap input=photo;
+        try{
+            if(settings.faceEdited()&&!faces.isEmpty()){
+                input=photo.copy(Bitmap.Config.ARGB_8888,true);
+                Portrait.apply(input,settings,faces,()->false);
+            }
+            new Canvas(sample).drawBitmap(input,f.map(input,f.rect,new RectF(0,0,w,h)),new Paint(Paint.FILTER_BITMAP_FLAG));
+        }finally{if(input!=photo)input.recycle();}
         if(settings.colorChanged())tone(settings).apply(sample,()->false);
         int[] pixels=new int[w*h];
         sample.getPixels(pixels,0,w,0,0,w,h);
@@ -180,8 +198,13 @@ final class Imaging {
         Bitmap source=null,out=null;
 
         try {
-            long maxPixels=Math.max(3000000,budget/(transform?9:5));
+            List<Faces.Face> faces=p.faceEdited()?detectFaces(uri):null;
+            boolean warp=(p.face[Recipe.SLIM]>0||p.face[Recipe.EYES]>0||p.face[Recipe.NOSE]>0)
+                    && p.targetFace(faces)!=null;
+            long maxPixels=Math.max(3000000,budget/(transform||warp?9:5));
             source=decode(uri,32000,maxPixels,true);
+            // Anchor and retouch in original coordinates, before rotation, crop or colour grading.
+            if(faces!=null)Portrait.apply(source,p,faces,()->false);
             int sw=source.getWidth(),sh=source.getHeight();
             boolean reduced=sw*(long)sh>=maxPixels-33000 || Math.max(sw,sh)>=32000;
             if(transform) {
@@ -197,10 +220,7 @@ final class Imaging {
                 out=source;
                 source=null;
             }
-            // Detect on the already cropped frame so landmarks line up with the exported canvas.
-            java.util.List<Faces.Face> faces=p.faceEdited()?Faces.get().detect(app,out):null;
             if(p.colorChanged()) tone(p).apply(out,()->false);
-            if(p.faceEdited()) Portrait.apply(out,p,faces,()->false);
             if(p.mark) {
                 if(!p.logo.isEmpty() && logo==null) throw new IOException("水印图片加载失败");
                 p.watermark(new Canvas(out),new RectF(0,0,out.getWidth(),out.getHeight()),logo);

@@ -44,7 +44,8 @@ final class Preview extends View {
         gestures=new GestureDetector(activity,new GestureDetector.SimpleOnGestureListener(){
             @Override public boolean onDown(MotionEvent e){return true;}
             @Override public boolean onSingleTapConfirmed(MotionEvent e){
-                if(!multi&&!dragging&&!original && editor.source!=null)editor.toggleOverlay();
+                if(!multi&&!dragging&&!original && editor.source!=null&&faceAt(e.getX(),e.getY())<0)
+                    editor.toggleOverlay();
                 return true;
             }
             @Override public boolean onDoubleTap(MotionEvent e) {
@@ -111,8 +112,8 @@ final class Preview extends View {
             mark=p.watermark(c,box,editor.logos.get(p.logo));
             c.restore();
         }
-        c.restore();
         drawFaces(c,placement,shown,p,original);
+        c.restore();
         if(framing&&!original) grid(c);
         if(original) badge(c,"原图",getWidth()/2f,25*d);
         else if(zoom>1.01f) badge(c,String.format(Locale.ROOT,"%.1f×",zoom),getWidth()-37*d,23*d);
@@ -131,8 +132,7 @@ final class Preview extends View {
         faceOverlay=false;
         if(original || !editor.facesPickable())return;
         List<Faces.Face> list=editor.faceList();
-        if(list.size()<2)return;
-        int chosen=Math.max(0,Math.min(list.size()-1,p.faceIndex));
+        int chosen=list.indexOf(p.targetFace(list));
         float sw=shown.getWidth(), sh=shown.getHeight();
         faceW=sw;faceH=sh;
         if(!placement.invert(faceInverse))return;
@@ -169,7 +169,7 @@ final class Preview extends View {
         }
     }
     private int faceAt(float x,float y){
-        if(!faceOverlay || !editor.facesPickable())return -1;
+        if(!faceOverlay || !safe.contains(x,y) || !editor.facesPickable())return -1;
         float[] pt={x,y};
         faceInverse.mapPoints(pt);
         if(faceW<=0 || faceH<=0)return -1;

@@ -45,7 +45,8 @@ public final class Editor extends Activity {
     int curveChannel;
     private CurvePanel curvePanel;
     private int faceGroup;
-    private volatile List<Faces.Face> faces=Collections.emptyList();
+    private boolean detectingFaces,faceError;
+    private TextView resetPortrait;
     private FrameLayout stage;
     private LinearLayout header;
     private FrameLayout overlay;
@@ -67,8 +68,8 @@ public final class Editor extends Activity {
         Bitmap thumb;
         volatile boolean wanted;
         boolean loading;
-        volatile List<Faces.Face> faces=Collections.emptyList();
-        volatile boolean facesTried;
+        // UI thread only. Null = not analysed, an empty list = no faces found.
+        List<Faces.Face> faces;
         // Keep only edit parameters, never image copies, in the per-photo timeline.
         Recipe committed=new Recipe();
         final ArrayDeque<Recipe> past=new ArrayDeque<>(),future=new ArrayDeque<>();
@@ -95,6 +96,7 @@ public final class Editor extends Activity {
             if(start<0 || start+1>=timeline.size())return;
             StyleSelection unchanged=new StyleSelection(before);
             Arrays.fill(unchanged.tune,true);
+            Arrays.fill(unchanged.portrait,true);
             unchanged.filter=unchanged.curves=unchanged.watermark=true;
             Recipe previous=null;
             for(int i=start+1;i<timeline.size();i++){
@@ -277,7 +279,12 @@ public final class Editor extends Activity {
                 if(shot.settings.mark&&!shot.settings.logo.isEmpty()&&logos.get(shot.settings.logo)==null){
                     toast("请先检查水印图片是否已加载");return;
                 }
-                changes.put(shot.identity,shot.settings.json());
+                Recipe saved=new Recipe(shot.settings);
+                if(saved.featuresEdited()&&shot.faces!=null){
+                    Faces.Face target=saved.targetFace(shot.faces);
+                    if(target!=null)saved.selectFace(shot.faces.indexOf(target),target);
+                }
+                changes.put(shot.identity,saved.json());
             }
         }catch(org.json.JSONException error){toast("调整参数无法保存");return;}
         if(changes.isEmpty()){finish();return;}
@@ -746,7 +753,7 @@ public final class Editor extends Activity {
         }
         boolean shortScreen=height>0 && height<dp(540);
         int panelHeight=dp(tab==PRESETS?100:filtering()?(shortScreen?108:127):
-                tab==MARK?(shortScreen?148:158):tab==PORTRAIT?(faceGroup==0?202:242):
+                tab==MARK?(shortScreen?148:158):tab==PORTRAIT?(shortScreen?144:faceGroup==0?224:264):
                 tab!=COLOR?104:!adjusting()?76:whiteBalance()?142:96);
         if(controls.getLayoutParams().height!=panelHeight){
             controls.getLayoutParams().height=panelHeight;
@@ -895,7 +902,7 @@ public final class Editor extends Activity {
         message="正在读取照片…";
         base=source=graded=pendingDetail=null;
         looks.clear();
-        faces=shots.get(pos).faces;
+        detectingFaces=faceError=false;
         sourceSide=0;
         preview.resetZoom();
         overlay.setVisibility(tab==CURVE?View.GONE:View.VISIBLE);
@@ -919,10 +926,7 @@ public final class Editor extends Activity {
                 ui.post(()->{
                     if(id!=selection)return;
                     source=b;base=quick;sourceSide=target;
-                    Shot currentShot=shots.get(index);
-                    faces=currentShot.faces;
-                    if((tab==PORTRAIT || currentShot.settings.faceEdited()) && !currentShot.facesTried)
-                        detectFaces(currentShot,b,id);
+                    if(panelOpen&&(tab==PORTRAIT||tab==PRESETS))panel();
                     refreshHistogram();
                     render(false);
                     preview.invalidate();
@@ -932,6 +936,7 @@ public final class Editor extends Activity {
                     if(id!=selection)return;
 
                     message="读取失败，点缩略图重试";
+                    if(tab==PORTRAIT&&panelOpen)panel();
                     preview.invalidate();
                     toast("请尝试本地的 JPG、PNG 或 HEIC 照片");
                 });
@@ -986,20 +991,20 @@ public final class Editor extends Activity {
         Recipe p=current();
         if(source==null || p==null || busy)return;
         Bitmap full=pendingDetail!=null?pendingDetail:source;
-        if(!p.colorChanged() && !p.faceEdited()) {
+        if(p.faceEdited())ensureFaces();
+        List<Faces.Face> faceSnapshot=faceList();
+        if(!p.colorChanged() && (!p.faceEdited()||faceSnapshot.isEmpty())) {
             showFrame(full,null);
             return;
         }
         Bitmap input=fast?base:full;
         Recipe copy=new Recipe(p);
-        List<Faces.Face> faceSnapshot=faces;
         worker.execute(()->{
             if(seq!=request)return;
             Bitmap result=null;
             try{
                 result=input.copy(Bitmap.Config.ARGB_8888,true);
-                if(copy.colorChanged()) imaging.tone(copy).apply(result,()->seq!=request);
-                if(copy.faceEdited()) imaging.retouch(result,copy,faceSnapshot,()->seq!=request);
+                imaging.adjust(result,copy,faceSnapshot,()->seq!=request);
                 Bitmap ready=result;
                 ui.post(()->{
                     if(seq!=request){ ready.recycle();return; }
@@ -1055,7 +1060,6 @@ public final class Editor extends Activity {
         }
         if(tab==CROP || value==CROP)preview.resetZoom();
         tab=value;
-        if(tab==PORTRAIT)ensureFaces();
         overlay.setVisibility(tab==CURVE?View.GONE:View.VISIBLE);
         compact();
         navigation();
@@ -1116,6 +1120,7 @@ public final class Editor extends Activity {
             return;
         }
         shots.get(index).commit();
+        if(tab==PORTRAIT&&panelOpen&&resetPortrait!=null)availability(resetPortrait,current().faceEdited());
         updateDone();
         updateHistory();
         navigation();
@@ -1280,14 +1285,17 @@ public final class Editor extends Activity {
         Recipe settings=new Recipe(current());
         settings.curves=new Curves();
         Bitmap photo=base;
+        List<Faces.Face> snapshot=faceList();
         int id=selection;
         small.execute(()->{
             if(id!=selection)return;
             try {
-                int[][] bins=imaging.histogram(photo,settings);
+                int[][] bins=imaging.histogram(photo,settings,snapshot);
                 ui.post(()->{if(panel==curvePanel && id==selection)panel.histogram(bins);});
             }catch(java.io.IOException error){
                 ui.post(()->{if(panel==curvePanel)toast(error.getMessage());});
+            }catch(OutOfMemoryError ignored){
+                // The histogram is optional on memory-constrained devices.
             }
         });
     }
@@ -1472,7 +1480,8 @@ public final class Editor extends Activity {
             if(current().sameColor(style) && current().sameBeauty(style))return;
             current().colorFrom(style);
             current().beautyFrom(style);
-            if(current().faceEdited())ensureFaces();
+            if(style.faceEdited()&&shots.get(index).faces!=null&&faceList().isEmpty())
+                showNotice("未检测到人脸，已跳过人像调整");
             panel();render(false);changed();
         });
         if(custom) {
@@ -1494,23 +1503,16 @@ public final class Editor extends Activity {
     private void renderTile(ImageView tile,Recipe style,Bitmap thumb){
         // Discard stale card requests before parsing another large LUT.
         int generation=tileGeneration;
+        if(style.faceEdited())ensureFaces();
+        Recipe copy=new Recipe(style);
+        copy.targetFrom(current());
+        List<Faces.Face> snapshot=faceList();
         small.execute(()->{
             if(generation!=tileGeneration || leaving)return;
             Bitmap sample=null;
             try {
                 sample=thumb.copy(Bitmap.Config.ARGB_8888,true);
-                Recipe beauty=null;
-                List<Faces.Face> found=null;
-                if(style.faceEdited()){
-                    beauty=new Recipe();
-                    beauty.beautyFrom(style);
-                    Recipe cur=current();
-                    if(cur!=null)beauty.faceIndex=cur.faceIndex;
-                    Shot shot=cur==null?null:shots.get(index);
-                    found=shot!=null && shot.facesTried?shot.faces:Faces.get().detect(this,sample);
-                }
-                if(style.colorChanged()) imaging.tone(style).apply(sample,()->tileGeneration!=generation);
-                if(beauty!=null) Portrait.apply(sample,beauty,found,()->tileGeneration!=generation);
+                imaging.adjust(sample,copy,snapshot,()->tileGeneration!=generation);
                 Bitmap ready=sample;
                 ui.post(()->{
                     if(!leaving&&generation==tileGeneration&&tile.isAttachedToWindow())tile.setImageBitmap(ready);
@@ -1528,7 +1530,7 @@ public final class Editor extends Activity {
         }
         Recipe style=new Recipe();
         style.colorFrom(current());
-        style.portraitFrom(current());
+        style.beautyFrom(current());
         EditText input=new EditText(this);
         input.setHint("预设名称");
         input.setText("我的预设 "+(library.custom.size()+1));
@@ -1895,53 +1897,52 @@ public final class Editor extends Activity {
             panel();changed();
         }).show();
     }
-    String portraitSummary(Recipe p){
-        if(!p.faceEdited())return "未启用";
-        StringBuilder text=new StringBuilder();
-        for(int i=0;i<Recipe.FACE_COUNT;i++){
-            if(p.face[i]<=0)continue;
-            if(text.length()>0)text.append(" · ");
-            text.append(Recipe.FACE_NAMES[i]).append(' ').append(p.face[i]);
-        }
-        return text.length()==0?"未启用":text.toString();
-    }
     private void ensureFaces(){
-        if(source==null || shots.isEmpty() || leaving)return;
+        if(source==null||shots.isEmpty()||leaving||detectingFaces||faceError)return;
         Shot shot=shots.get(index);
-        if(!shot.faces.isEmpty())faces=shot.faces;
-        if(!shot.facesTried)detectFaces(shot,source,selection);
-    }
-    private void detectFaces(Shot shot,Bitmap bitmap,int id){
-        if(bitmap==null || bitmap.isRecycled() || shot.facesTried || leaving)return;
-        shot.facesTried=true;
+        if(shot.faces!=null)return;
+        detectingFaces=true;
+        int id=selection;
         small.execute(()->{
-            List<Faces.Face> found=Faces.get().detect(this,bitmap);
+            if(id!=selection)return;
+            List<Faces.Face> detected;
+            try{detected=imaging.detectFaces(shot.uri,()->id!=selection);}
+            catch(CancellationException cancelled){return;}
+            catch(java.io.IOException|RuntimeException|OutOfMemoryError failure){detected=null;}
+            List<Faces.Face> ready=detected;
             ui.post(()->{
-                if(leaving)return;
-                shot.faces=found;
-                if(id!=selection || shots.isEmpty() || shots.get(index)!=shot)return;
-                faces=found;
-                if(tab==PORTRAIT)panel();
-                Recipe p=current();
-                if(p!=null && p.faceEdited())render(false);
+                if(leaving||id!=selection)return;
+                detectingFaces=false;
+                faceError=ready==null;
+                shot.faces=ready;
+                if(tab==PORTRAIT||tab==PRESETS)panel();
+                if(current().faceEdited()){
+                    if(faceError)toast("人脸检测失败，请在人像面板重试");
+                    else if(ready.isEmpty()&&tab!=PORTRAIT)showNotice("未检测到人脸，已跳过人像调整");
+                    refreshHistogram();
+                    render(false);
+                }
                 preview.invalidate();
             });
         });
     }
     boolean facesPickable(){
-        return tab==PORTRAIT && panelOpen && faces!=null && faces.size()>1;
+        if(tab!=PORTRAIT||!panelOpen||source==null)return false;
+        List<Faces.Face> faces=faceList();
+        return faces.size()>1 || (faces.size()==1&&current().targetFace(faces)==null);
     }
     List<Faces.Face> faceList(){
-        List<Faces.Face> list=faces;
-        return list==null?Collections.<Faces.Face>emptyList():list;
+        List<Faces.Face> list=shots.isEmpty()?null:shots.get(index).faces;
+        return list==null?Collections.emptyList():list;
     }
     void selectFace(int choice){
         Recipe p=current();
-        if(p==null || faces==null || choice<0 || choice>=faces.size() || p.faceIndex==choice)return;
-        p.faceIndex=choice;
-        changed();
-        render(false);
-        if(tab==PORTRAIT)panel();
+        List<Faces.Face> faces=faceList();
+        if(p==null||choice<0||choice>=faces.size()||p.targetFace(faces)==faces.get(choice))return;
+        p.selectFace(choice,faces.get(choice));
+        if(p.featuresEdited()){changed();render(false);}
+        else shots.get(index).committed.targetFrom(p);
+        panel();
         preview.invalidate();
     }
     private SeekBar sliderBar(){
@@ -1953,6 +1954,9 @@ public final class Editor extends Activity {
         return slider;
     }
     private void portraitPanel(Recipe p){
+        ensureFaces();
+        List<Faces.Face> faces=faceList();
+        int selected=faces.indexOf(p.targetFace(faces));
         LinearLayout tabs=row();
         tabs.setPadding(dp(10),0,dp(10),0);
         String[] names={"肤质","塑形"};
@@ -1970,23 +1974,41 @@ public final class Editor extends Activity {
             tabs.addView(chip,lp(-2,32));
             gap(tabs,7);
         }
-        TextView hint=label("",11,SOFT,false);
-        hint.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
-        if(faces!=null && faces.size()>1){
-            hint.setText("点预览中的人脸切换 · 第 "+(Math.min(faces.size()-1,Math.max(0,p.faceIndex))+1)+"/"+faces.size()+" 张");
-            hint.setTextColor(ACCENT);
-        } else if(faceGroup==1 && (faces==null || faces.isEmpty())){
-            hint.setText("未检测到人脸");
-        }
-        tabs.addView(hint,new LinearLayout.LayoutParams(0,dp(32),1));
-        controls.addView(tabs,lp(-1,34));
-        if(faceGroup==0){
-            for(int k=0;k<Recipe.SLIM;k++)faceSlider(p,k);
-        } else {
-            for(int k=Recipe.SLIM;k<Recipe.FACE_COUNT;k++)faceSlider(p,k);
-        }
+        tabs.addView(new View(this),weight(1));
+        TextView natural=label("一键自然",13,ACCENT,true);
+        action(natural,"调整磨皮、美白、红润和亮眼",()->{
+            p.face[Recipe.SMOOTH]=38;
+            p.face[Recipe.WHITEN]=24;
+            p.face[Recipe.ROSY]=18;
+            p.face[Recipe.BRIGHT]=25;
+            panel();render(false);changed();
+        });
+        availability(natural,selected>=0);
+        tabs.addView(natural,lp(78,40));
+        resetPortrait=label("归零",13,TEXT,false);
+        action(resetPortrait,"清除全部人像调整",()->{
+            Arrays.fill(p.face,0);
+            panel();render(false);changed();
+        });
+        availability(resetPortrait,p.faceEdited());
+        tabs.addView(resetPortrait,lp(52,40));
+        controls.addView(tabs,lp(-1,40));
+        String status=source==null?message:faceError?"人脸检测失败，点此重试":
+                detectingFaces?"正在检测人脸…":faces.isEmpty()?"未检测到人脸，已跳过人像调整":
+                selected<0?"未找到原选人脸，点脸框重新选择":
+                faces.size()==1?"已检测到 1 张脸":faceGroup==0?"肤质调整应用于全部 "+faces.size()+" 张脸":
+                "当前第 "+(selected+1)+" / "+faces.size()+" 张脸 · 点脸框切换";
+        TextView hint=label(status,12,faceError?ACCENT:SOFT,false);
+        if(faceError)action(hint,status,()->{faceError=false;panel();});
+        controls.addView(hint,lp(-1,24));
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout sliders=col();
+        scroll.addView(sliders);
+        controls.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        int first=faceGroup==0?0:Recipe.SLIM,end=faceGroup==0?Recipe.SLIM:Recipe.FACE_COUNT;
+        for(int k=first;k<end;k++)faceSlider(sliders,p,k,faceGroup==0?!faces.isEmpty():selected>=0);
     }
-    private void faceSlider(Recipe p,int slot){
+    private void faceSlider(LinearLayout sliders,Recipe p,int slot,boolean enabled){
         LinearLayout row=row();
         gap(row,14);
         TextView name=label(Recipe.FACE_NAMES[slot],13,TEXT,true);
@@ -1996,7 +2018,8 @@ public final class Editor extends Activity {
         row.addView(slider,weight(40));
         row.addView(value,lp(51,40));
         gap(row,9);
-        controls.addView(row,lp(-1,40));
+        sliders.addView(row,lp(-1,40));
+        availability(slider,enabled);
         slider.setMax(100);
         slider.setProgress(p.face[slot]);
         slider.setContentDescription(Recipe.FACE_NAMES[slot]);

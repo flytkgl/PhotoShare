@@ -63,7 +63,7 @@ final class BatchPicker extends Dialog {
         name.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
         name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         info.addView(name,dims(-1,26));
-        TextView tip=text("使用当前调整，保留每张照片的构图",12,SOFT);
+        TextView tip=text("保留每张照片的构图和人脸选择",12,SOFT);
         tip.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
         info.addView(tip,dims(-1,22));
         ref.addView(info,weight(52));
@@ -255,8 +255,12 @@ final class BatchPicker extends Dialog {
         list.addView(text("勾选的参数会覆盖目标值，未勾选的保留",12,SOFT),dims(-1,38));
         list.addView(check("滤镜   "+editor.filterName(p)+(!p.hasFilter()?" · 清除": "  "+p.strength+"%"),
                 fields.filter,on->fields.filter=on));
-        for(int group:new int[]{StyleSelection.LIGHT,StyleSelection.COLOR}){
-            String title=group==StyleSelection.LIGHT?"光影":"色彩";
+        for(int group:new int[]{StyleSelection.LIGHT,StyleSelection.COLOR,StyleSelection.PORTRAIT}){
+            boolean portrait=group==StyleSelection.PORTRAIT;
+            String title=portrait?"人像":group==StyleSelection.LIGHT?"光影":"色彩";
+            boolean[] checked=portrait?fields.portrait:fields.tune;
+            String[] names=portrait?Recipe.FACE_NAMES:Recipe.ADJUST;
+            int[] values=portrait?p.face:p.tune;
             LinearLayout heading=row();
             LinearLayout items=column();
             int[] keys=StyleSelection.parameters(group);
@@ -284,11 +288,14 @@ final class BatchPicker extends Dialog {
             list.addView(heading);
             list.addView(items);
             for(int k:keys){
-                int value=p.tune[k];
-                String display=value==0?"归零":k==Recipe.EXPOSURE?
-                        String.format(Locale.ROOT,"%+.2f",value/100f):(value>0?"+":"")+value+(k==Recipe.HUE?"°":"");
-                items.addView(check(Recipe.ADJUST[k]+"    "+display,fields.tune[k],on->{
-                    fields.tune[k]=on;
+                int value=values[k];
+                String display;
+                if(value==0)display="归零";
+                else if(portrait)display=value+"%";
+                else if(k==Recipe.EXPOSURE)display=String.format(Locale.ROOT,"%+.2f",value/100f);
+                else display=(value>0?"+":"")+value+(k==Recipe.HUE?"°":"");
+                items.addView(check(names[k]+"    "+display,checked[k],on->{
+                    checked[k]=on;
                     refreshGroup.run();
                 }));
             }
@@ -297,8 +304,6 @@ final class BatchPicker extends Dialog {
         list.addView(check(p.curves.edited()?"曲线":"曲线   ·  归零",fields.curves,on->fields.curves=on));
         list.addView(check(p.mark?"水印   "+editor.watermarkName(p):"水印   ·  未启用",
                 fields.watermark,on->fields.watermark=on));
-        list.addView(check(p.faceEdited()?"人像   "+editor.portraitSummary(p):"人像   ·  未启用",
-                fields.portrait,on->fields.portrait=on));
         ScrollView scroll=new ScrollView(editor);
         scroll.addView(list);
         AlertDialog dialog=new AlertDialog.Builder(editor).setTitle("套用内容").setView(scroll)

@@ -2,6 +2,7 @@ package app.photoshare;
 
 import android.graphics.*;
 import android.os.Bundle;
+import java.util.List;
 
 final class Recipe {
     static final String[] LOOKS={"原图","清透","暖阳","青橙","胶片","冷调","黑白","褪色"};
@@ -47,6 +48,8 @@ final class Recipe {
     private static final int[] LEGACY_AUTO={55,32,24,14,36,34,26,30,26};
     int[] face=new int[FACE_COUNT];
     int faceIndex;
+    // Only a point on this particular source photo, never copied with a preset.
+    private float faceX=-1,faceY=-1;
 
     Recipe() {}
     Recipe(Recipe other) {
@@ -68,12 +71,46 @@ final class Recipe {
     }
     void portraitFrom(Recipe other) {
         face=other.face.clone();
+        targetFrom(other);
+    }
+    void targetFrom(Recipe other){
         faceIndex=other.faceIndex;
+        faceX=other.faceX;
+        faceY=other.faceY;
+    }
+    void selectFace(int index,Faces.Face target){
+        faceIndex=index;
+        faceX=target.centerX();
+        faceY=target.centerY();
+    }
+    Faces.Face targetFace(List<Faces.Face> list){
+        if(list==null||list.isEmpty())return null;
+        if(faceX<0)return faceIndex<list.size()?list.get(faceIndex):null;
+        // Adding a newly detected person may reorder the list. Never switch to a bystander.
+        Faces.Face match=null;
+        float best=.25f;
+        for(Faces.Face candidate:list){
+            float dx=(candidate.centerX()-faceX)/candidate.width();
+            float dy=(candidate.centerY()-faceY)/candidate.height();
+            float distance=dx*dx+dy*dy;
+            if(distance<best){best=distance;match=candidate;}
+        }
+        return match;
     }
     void beautyFrom(Recipe other){face=other.face.clone();}
     boolean sameBeauty(Recipe other){return java.util.Arrays.equals(face,other.face);}
     boolean samePortrait(Recipe other){
-        return faceIndex==other.faceIndex && sameBeauty(other);
+        return sameBeauty(other) && (!featuresEdited() ||
+                (faceIndex==other.faceIndex && faceX==other.faceX && faceY==other.faceY));
+    }
+    boolean featuresEdited(){
+        for(int k=SLIM;k<FACE_COUNT;k++)if(face[k]!=0)return true;
+        return false;
+    }
+    static int[] fromLegacyPortrait(int[] old){
+        int[] face=new int[FACE_COUNT];
+        face[SMOOTH]=old[0];face[WHITEN]=old[1];face[ROSY]=old[2];face[BRIGHT]=old[3];
+        return face;
     }
     boolean faceEdited(){
         for(int value:face)if(value!=0)return true;
@@ -115,7 +152,9 @@ final class Recipe {
         return colorChanged() || mark || turns!=0 || angle!=0 || !crop.equals(new RectF(0,0,1,1)) || faceEdited();
     }
     String json() throws org.json.JSONException {
-        return ColorPresets.encode(this).put("frame",new org.json.JSONArray(
+        org.json.JSONObject result=ColorPresets.encode(this).put("faceIndex",faceIndex);
+        if(faceX>=0 && featuresEdited())result.put("faceX",faceX).put("faceY",faceY);
+        return result.put("frame",new org.json.JSONArray(
                 new float[]{turns,ratio,angle,crop.left,crop.top,crop.right,crop.bottom,wx,wy}))
                 .put("logo",logo).put("mark",mark)
                 .put("size",size).put("opacity",opacity).toString();
@@ -124,6 +163,13 @@ final class Recipe {
         if(value==null)return new Recipe();
         Recipe p=ColorPresets.decode(value);
         org.json.JSONObject json=new org.json.JSONObject(value);
+        p.faceIndex=Math.max(0,Math.min(7,json.optInt("faceIndex",0)));
+        if(json.has("faceX")){
+            p.faceX=(float)json.getDouble("faceX");
+            p.faceY=(float)json.getDouble("faceY");
+            if(!(p.faceX>=0&&p.faceX<=1&&p.faceY>=0&&p.faceY<=1))
+                throw new org.json.JSONException("face position");
+        }
         org.json.JSONArray a=json.getJSONArray("frame");
         p.turns=a.getInt(0);p.ratio=a.getInt(1);p.angle=(float)a.getDouble(2);
         p.crop.set((float)a.getDouble(3),(float)a.getDouble(4),(float)a.getDouble(5),(float)a.getDouble(6));
@@ -145,7 +191,9 @@ final class Recipe {
         state.putParcelable("crop",new RectF(crop));
         state.putString("logo",logo);
         state.putBoolean("mark",mark);
-        state.putIntArray("face",face);
+        state.putIntArray("face",face.clone());
+        state.putFloat("faceX",faceX);
+        state.putFloat("faceY",faceY);
         // Same layout as before: the first slot used to hold the one-tap value and is now always 0.
         state.putIntArray("faceState",new int[]{0,faceIndex});
         return state;
@@ -169,6 +217,12 @@ final class Recipe {
         mark=state.getBoolean("mark",false) && !logo.isEmpty();
         int[] savedFace=state.getIntArray("face");
         if(savedFace!=null && savedFace.length==FACE_COUNT)face=savedFace.clone();
+        else{
+            int[] old=state.getIntArray("portrait");
+            if(old!=null&&old.length==4)face=fromLegacyPortrait(old);
+        }
+        faceX=state.getFloat("faceX",-1);
+        faceY=state.getFloat("faceY",-1);
         int[] faceState=state.getIntArray("faceState");
         if(faceState!=null && faceState.length==2){
             foldLegacyAuto(face,Math.max(0,Math.min(100,faceState[0])));

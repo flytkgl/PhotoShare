@@ -30,7 +30,7 @@ final class Imaging {
         finally{probe.recycle();}
     }
     void adjust(Bitmap image,Recipe p,List<Faces.Face> faces,BooleanSupplier stop)throws IOException{
-        if(p.faceEdited())Portrait.apply(image,p,faces,stop);
+        if(p.faceEdited())Portrait.apply(image,p,faces,app,stop);
         if(p.colorChanged())tone(p).apply(image,stop);
     }
 
@@ -70,7 +70,7 @@ final class Imaging {
         try{
             if(settings.faceEdited()&&!faces.isEmpty()){
                 input=photo.copy(Bitmap.Config.ARGB_8888,true);
-                Portrait.apply(input,settings,faces,()->false);
+                Portrait.apply(input,settings,faces,app,()->false);
             }
             new Canvas(sample).drawBitmap(input,f.map(input,f.rect,new RectF(0,0,w,h)),new Paint(Paint.FILTER_BITMAP_FLAG));
         }finally{if(input!=photo)input.recycle();}
@@ -199,12 +199,12 @@ final class Imaging {
 
         try {
             List<Faces.Face> faces=p.faceEdited()?detectFaces(uri):null;
-            boolean warp=(p.face[Recipe.SLIM]>0||p.face[Recipe.EYES]>0||p.face[Recipe.NOSE]>0)
+            boolean warp=(p.face[Recipe.SLIM]>0||p.face[Recipe.EYES]>0||p.face[Recipe.NOSE]>0||p.face[Recipe.CHIN]>0)
                     && p.targetFace(faces)!=null;
             long maxPixels=Math.max(3000000,budget/(transform||warp?9:5));
             source=decode(uri,32000,maxPixels,true);
             // Anchor and retouch in original coordinates, before rotation, crop or colour grading.
-            if(faces!=null)Portrait.apply(source,p,faces,()->false);
+            if(faces!=null)Portrait.apply(source,p,faces,app,()->false);
             int sw=source.getWidth(),sh=source.getHeight();
             boolean reduced=sw*(long)sh>=maxPixels-33000 || Math.max(sw,sh)>=32000;
             if(transform) {

@@ -277,7 +277,7 @@ public final class Editor extends Activity {
                 savedCurves=new Curves(saved.getBundle("initialCurves"));
             curveChannel=saved.getInt("curveChannel");
             portraitPanel.faceGroup=saved.getInt("faceGroup",0);
-            if(portraitPanel.faceGroup<0 || portraitPanel.faceGroup>1)portraitPanel.faceGroup=0;
+            if(portraitPanel.faceGroup<0 || portraitPanel.faceGroup>=PortraitPanel.GROUPS.length)portraitPanel.faceGroup=0;
             if(saved.containsKey("adjustment")) {
                 colorPanel.adjust=saved.getInt("adjustment");
                 reelOpen=saved.getBoolean("reelOpen");
@@ -640,7 +640,7 @@ public final class Editor extends Activity {
         }
         boolean shortScreen=height>0 && height<dp(540);
         int panelHeight=dp(tab==PRESETS?100:filtering()?(shortScreen?108:127):
-                tab==MARK?(shortScreen?148:158):tab==PORTRAIT?(shortScreen?144:portraitPanel.faceGroup==0?224:264):
+                tab==MARK?(shortScreen?148:158):tab==PORTRAIT?portraitPanel.panelHeight(shortScreen):
                 tab!=COLOR?104:!adjusting()?76:colorPanel.whiteBalance()?142:96);
         if(controls.getLayoutParams().height!=panelHeight){
             controls.getLayoutParams().height=panelHeight;

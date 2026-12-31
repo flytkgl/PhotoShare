@@ -1,10 +1,12 @@
 package app.photoshare;
 
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
@@ -31,25 +33,55 @@ final class Portrait {
     private static final int[] INNER_LIPS={78,95,88,178,87,14,317,402,318,324,308,415,310,311,312,13,82,81,80,191};
     private static final int[] IRIS_A={468,469,470,471,472};
     private static final int[] IRIS_B={473,474,475,476,477};
+    private static final int[] CHIN_IDX={148,377,176,400,149,378};
+    private static final float[] CHIN_WEIGHT={.9f,.9f,1f,1f,.7f,.7f};
     private static final int AXIS_L=234,AXIS_R=454,NOSE_L=98,NOSE_R=327;
-    private static final float LENS_FACTOR=0.26f,SLIM_FACTOR=0.22f,NOSE_FACTOR=0.45f;
+    // Max displacement at 100%: slim roughly halves the cheek contour's inset, nose only nudges
+    // the alar wings. Larger factors pinch the cheeks or squeeze the nose flat.
+    private static final float LENS_FACTOR=0.26f,SLIM_FACTOR=0.095f,NOSE_FACTOR=0.30f,CHIN_FACTOR=0.20f;
+    // Put part of the fine pore-scale luminance back after smoothing so 100% evens tone without
+    // wiping texture (frequency-separation style, like dedicated retouching apps).
+    private static final float TEXTURE_KEEP=0.9f;
 
     private Portrait(){}
 
     static void apply(Bitmap b,Recipe p,List<Faces.Face> faces,BooleanSupplier stop){
-        if(b==null || p==null || b.isRecycled() || !p.faceEdited() || faces==null || faces.isEmpty())return;
+        apply(b,p,faces,(BodySkin.Mask)null,stop);
+    }
+
+    static void apply(Bitmap b,Recipe p,List<Faces.Face> faces,Context ctx,BooleanSupplier stop){
+        BodySkin.Mask body=null;
+        if(ctx!=null && b!=null && p!=null && !b.isRecycled() && p.faceEdited() && p.face[Recipe.WHITEN]>0){
+            try{body=BodySkin.get().mask(ctx,b,stop);}
+            catch(IOException|RuntimeException|LinkageError unavailable){
+                // Face whitening still stands if body segmentation is unavailable.
+            }
+        }
+        apply(b,p,faces,body,stop);
+    }
+
+    static void apply(Bitmap b,Recipe p,List<Faces.Face> faces,BodySkin.Mask body,BooleanSupplier stop){
+        if(b==null || p==null || b.isRecycled() || !p.faceEdited())return;
         check(stop);
         int amount[]=new int[Recipe.FACE_COUNT];
         for(int i=0;i<amount.length;i++)amount[i]=Math.max(0,Math.min(100,p.face[i]));
-        Faces.Face target=p.targetFace(faces);
         int w=b.getWidth(),h=b.getHeight();
         if(w<16 || h<16)return;
-        if(amount[Recipe.SMOOTH]>0 || amount[Recipe.WHITEN]>0 || amount[Recipe.ROSY]>0 || amount[Recipe.CLARITY]>0)
+        if(faces!=null && (amount[Recipe.WHITEN]>0 || amount[Recipe.SMOOTH]>0 || amount[Recipe.ROSY]>0
+                || amount[Recipe.CLARITY]>0 || amount[Recipe.BLEMISH]>0))
             for(Faces.Face f:faces)skin(b,amount,f,stop);
+        // Body skin (neck, arms, hands) takes the same whitening so skin tone stays consistent
+        // with the face; it runs after the face pass and crossfades at the face outline.
+        if(amount[Recipe.WHITEN]>0 && body!=null)bodyWhiten(b,amount[Recipe.WHITEN]/100f,faces,body,stop);
+        if(faces==null || faces.isEmpty())return;
+        Faces.Face target=p.targetFace(faces);
         if(target==null)return;
-        if(amount[Recipe.BRIGHT]>0)eyes(b,target,amount[Recipe.BRIGHT]/100f,stop);
+        if(amount[Recipe.BRIGHT]>0 || amount[Recipe.UNDEREYE]>0)
+            eyes(b,target,amount[Recipe.BRIGHT]/100f,amount[Recipe.UNDEREYE]/100f,stop);
         if(amount[Recipe.TEETH]>0)teeth(b,target,amount[Recipe.TEETH]/100f,stop);
-        if(amount[Recipe.SLIM]>0 || amount[Recipe.EYES]>0 || amount[Recipe.NOSE]>0)
+        if(amount[Recipe.LIP]>0)lips(b,target,amount[Recipe.LIP]/100f,stop);
+        if(amount[Recipe.NOSE_HL]>0)noseShade(b,target,amount[Recipe.NOSE_HL]/100f,stop);
+        if(amount[Recipe.SLIM]>0 || amount[Recipe.EYES]>0 || amount[Recipe.NOSE]>0 || amount[Recipe.CHIN]>0)
             warp(b,target,amount,stop);
     }
 
@@ -78,28 +110,43 @@ final class Portrait {
         return p;
     }
 
-    private static float[] skinMask(Faces.Face f,int w,int h,int left,int top,int factor,int lw,int lh){
-        Bitmap grid=Bitmap.createBitmap(lw,lh,Bitmap.Config.ARGB_8888);
-        int[] coverage=new int[lw*lh];
-        try{
-            Canvas canvas=new Canvas(grid);
-            Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
-            pen.setColor(Color.WHITE);
-            Path outline=contour(f,OUTLINE,w,h,left,top,factor);
-            canvas.drawPath(outline,pen);
-            pen.setColor(Color.BLACK);
-            pen.setStyle(Paint.Style.STROKE);
-            pen.setStrokeJoin(Paint.Join.ROUND);
-            pen.setStrokeWidth(Math.max(3f,Math.min(lw,lh)*.045f));
-            canvas.drawPath(outline,pen);
-            pen.setStyle(Paint.Style.FILL_AND_STROKE);
-            for(int[] feature:new int[][]{EYE_A,EYE_B,BROW_A,BROW_B,OUTER_LIPS})
-                canvas.drawPath(contour(f,feature,w,h,left,top,factor),pen);
-            grid.getPixels(coverage,0,lw,0,0,lw,lh);
-        }finally{grid.recycle();}
-        float[] mask=new float[coverage.length];
-        for(int i=0;i<mask.length;i++)mask[i]=(coverage[i]&255)/255f;
-        return mask;
+    private static float[][] skinMask(Faces.Face f,int w,int h,int left,int top,int factor,int lw,int lh){
+        int cells=lw*lh;
+        float[] grown=new float[cells],core=new float[cells];
+        for(int pass=0;pass<2;pass++){
+            Bitmap grid=Bitmap.createBitmap(lw,lh,Bitmap.Config.ARGB_8888);
+            int[] coverage=new int[cells];
+            try{
+                Canvas canvas=new Canvas(grid);
+                Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
+                pen.setColor(Color.WHITE);
+                Path outline=contour(f,OUTLINE,w,h,left,top,factor);
+                canvas.drawPath(outline,pen);
+                if(pass==0){
+                    // Grow the smoothing mask slightly outward: the face-oval landmarks sit inside
+                    // the hairline, so eroding left the outer cheeks and temples untouched. Tints
+                    // that change colour strongly (whitening) use the strict mesh instead, otherwise
+                    // the grown rim bleaches the hair along the temples.
+                    pen.setStyle(Paint.Style.STROKE);
+                    pen.setStrokeJoin(Paint.Join.ROUND);
+                    pen.setStrokeWidth(Math.max(3f,Math.min(lw,lh)*.06f));
+                    canvas.drawPath(outline,pen);
+                }
+                pen.setStyle(Paint.Style.FILL_AND_STROKE);
+                pen.setColor(Color.BLACK);
+                pen.setStrokeWidth(Math.max(3f,Math.min(lw,lh)*.045f));
+                // Smoothing and colour tints skip the brows entirely, but whitening must keep
+                // lightening the skin between and around brow hairs; those are protected per
+                // pixel instead (dark pixels are left alone), so no blocked-out brow patches.
+                for(int[] feature:pass==0?new int[][]{EYE_A,EYE_B,BROW_A,BROW_B,OUTER_LIPS}
+                        :new int[][]{EYE_A,EYE_B,OUTER_LIPS})
+                    canvas.drawPath(contour(f,feature,w,h,left,top,factor),pen);
+                grid.getPixels(coverage,0,lw,0,0,lw,lh);
+            }finally{grid.recycle();}
+            float[] dst=pass==0?grown:core;
+            for(int i=0;i<cells;i++)dst[i]=(coverage[i]&255)/255f;
+        }
+        return new float[][]{grown,core};
     }
 
     // Average colour differences rather than brightness. Each visible cheek is a separate
@@ -127,17 +174,54 @@ final class Portrait {
         return clamp01((2600-a*a-b*b)/2200f);
     }
 
+    // The face-oval landmarks stop inside the hairline, so skin above the top arc is outside
+    // the mesh (and the processing rect). Use the colour of the skin just inside that arc as a
+    // reference: hair and hats differ clearly in chroma or brightness and stay untouched.
+    private static float[] foreheadRef(int lw,int lh,int topRow,int bandRows,int cx0,int cx1,float[] mask,float[] r,float[] g,float[] b){
+        float sr=0,sg=0,sb=0,sum=0;
+        for(int gy=Math.max(0,topRow);gy<Math.min(lh,topRow+bandRows);gy++){
+            for(int gx=Math.max(0,cx0);gx<Math.min(lw,cx1);gx++){
+                int i=gy*lw+gx;
+                if(mask[i]<.7f)continue;
+                float l=luma(r[i],g[i],b[i]);
+                if(l<25f)continue;
+                float wt=mask[i];
+                sr+=r[i]*wt;sg+=g[i]*wt;sb+=b[i]*wt;sum+=wt;
+            }
+        }
+        if(sum<4f)return null;
+        sr/=sum;sg/=sum;sb/=sum;
+        float l=luma(sr,sg,sb);
+        return new float[]{(sr-sg)/(l+8f),(sg-sb)/(l+8f),l};
+    }
+
+    private static float foreheadSkin(float r,float g,float b,float[] ref){
+        float l=luma(r,g,b);
+        float lo=ref[2]*.38f,hi=ref[2]*1.45f;
+        if(l<lo || l>hi)return 0;
+        float k=1f/(l+8f);
+        float d=Math.abs((r-g)*k-ref[0])+Math.abs((g-b)*k-ref[1]);
+        float chroma=clamp01((.16f-d)/.06f);
+        float light=clamp01((l-lo)/Math.max(1f,ref[2]*.12f));
+        return chroma*light;
+    }
+
     private static void skin(Bitmap b,int[] amount,Faces.Face f,BooleanSupplier stop){
         check(stop);
         int w=b.getWidth(), h=b.getHeight();
-        int left=Math.max(0,(int)(f.left*w)),top=Math.max(0,(int)(f.top*h));
-        int width=Math.min(w,(int)Math.ceil(f.right*w))-left;
-        int height=Math.min(h,(int)Math.ceil(f.bottom*h))-top;
-        if(width<8 || height<8)return;
+        int left=Math.max(0,(int)(f.left*w)),faceTop=Math.max(0,(int)(f.top*h));
+        int right=Math.min(w,(int)Math.ceil(f.right*w));
+        int width=right-left,faceH=Math.min(h,(int)Math.ceil(f.bottom*h))-faceTop;
+        if(width<8 || faceH<8)return;
         // Retain the original smoothing scale, but keep enough cells for small faces in groups.
-        int factor=Math.max(1,Math.min(Math.round(Math.max(w,h)/320f),Math.round(Math.max(width,height)/128f)));
+        int factor=Math.max(1,Math.min(Math.round(Math.max(w,h)/320f),Math.round(Math.max(width,faceH)/128f)));
+        // Skin above the mesh (upper forehead up to the hairline) is reached by padding the
+        // region upward; the colour gate decides exactly where it ends.
+        int top=Math.max(0,faceTop-Math.round(faceH*.21f));
+        int height=Math.min(h,(int)Math.ceil(f.bottom*h))-top;
         int lw=(width+factor-1)/factor,lh=(height+factor-1)/factor,cells=lw*lh;
-        float[] mask=skinMask(f,w,h,left,top,factor,lw,lh);
+        float[][] masks=skinMask(f,w,h,left,top,factor,lw,lh);
+        float[] mask=masks[0], core=masks[1];
         float[] red=new float[cells],green=new float[cells],blue=new float[cells];
         int[] count=new int[cells];
         int stride=Math.max(1,factor/3);
@@ -148,13 +232,13 @@ final class Portrait {
             int base=y/factor*lw;
             for(int x=0;x<width;x+=stride){
                 int i=base+x/factor,c=row[x];
-                if(mask[i]==0 || (c>>>24)==0)continue;
+                if((c>>>24)==0)continue;
                 red[i]+=c>>16&255;green[i]+=c>>8&255;blue[i]+=c&255;
                 count[i]++;
             }
         }
         for(int i=0;i<cells;i++){
-            if(count[i]==0){mask[i]=0;continue;}
+            if(count[i]==0){mask[i]=0;core[i]=0;continue;}
             float k=1f/count[i];
             red[i]*=k;green[i]*=k;blue[i]*=k;
         }
@@ -165,28 +249,80 @@ final class Portrait {
             cheekA=cheek((f.x[151]*w-left)/factor,(f.y[151]*h-top)/factor,lw,lh,mask,red,green,blue);
             if(cheekA==null)return;
         }
+        // Reference skin tone for extending above the mesh top, taken inside the top arc.
+        float axisX=(f.x[234]+f.x[454])*w*.5f;
+        int topRow=(faceTop-top)/factor,bandRows=Math.max(1,Math.round(faceH*.12f/factor));
+        int cx0=(int)((axisX-.35f*f.width()*w-left)/factor),cx1=(int)((axisX+.35f*f.width()*w-left)/factor)+1;
+        float[] forehead=foreheadRef(lw,lh,topRow,bandRows,cx0,cx1,core,red,green,blue);
         float smooth=amount[Recipe.SMOOTH]/100f,white=amount[Recipe.WHITEN]/100f;
         float rosy=amount[Recipe.ROSY]/100f,clarity=amount[Recipe.CLARITY]/100f;
-        boolean detail=smooth>0 || clarity>0;
+        float blemish=amount[Recipe.BLEMISH]/100f;
+        boolean detail=smooth>0 || clarity>0 || blemish>0;
         float[] scratch=new float[cells];
         for(int i=0;i<cells;i++){
             float rg=red[i]-green[i],gb=green[i]-blue[i];
             float skin=Math.max(similarity(rg,gb,cheekA),similarity(rg,gb,cheekB));
-            mask[i]*=skin*clamp01((luma(red[i],green[i],blue[i])-10f)/28f);
+            float keep=skin*clamp01((luma(red[i],green[i],blue[i])-10f)/28f);
+            mask[i]*=keep;
+            core[i]*=keep;
         }
+        if(forehead!=null){
+            // Extend the forehead wedge upward to the actual hairline: linear taper in width with
+            // height and a colour gate against the reference skin tone above.
+            float invW=1f/(f.width()*w),invH=1f/(f.height()*h),T_y=f.top*h;
+            for(int gy=0;gy<lh;gy++){
+                float py=top+(gy+.5f)*factor;
+                float v=(py-T_y)*invH;
+                if(v>0 || v<-.215f)continue;
+                float uMax=Math.max(.14f,.42f+1.2f*v);
+                float vg=clamp01((v+.205f)/.03f);
+                int base=gy*lw;
+                for(int gx=0;gx<lw;gx++){
+                    int i=base+gx;
+                    if(count[i]==0)continue;
+                    float u=(left+(gx+.5f)*factor-axisX)*invW;
+                    float ug=clamp01((uMax-Math.abs(u))/.08f);
+                    if(ug<=0)continue;
+                    float ext=vg*ug*foreheadSkin(red[i],green[i],blue[i],forehead);
+                    if(ext>mask[i])mask[i]=ext;
+                    if(ext>core[i])core[i]=ext;
+                }
+            }
+        }
+        // Local skin colour: cell tone masked and blurred (normalised by skin coverage) so hair
+        // and lip colours cannot bleed in. Whitening reads it even when no detail effect runs:
+        // the smoothing mask zeroes brow cells, so the reference under a brow is the clean skin
+        // around it, which lets the per-pixel gate keep brow hairs dark at any grid scale.
+        float[] sRed=null,sGreen=null,sBlue=null;
         if(detail){
             // Normalise the blur by skin coverage so hair and lip colours cannot bleed into skin.
             float[] weights=mask.clone();
             boxBlur(weights,lw,lh,2,scratch);
-            for(float[] channel:new float[][]{red,green,blue}){
+            sRed=red.clone();sGreen=green.clone();sBlue=blue.clone();
+            for(float[] channel:new float[][]{sRed,sGreen,sBlue}){
                 for(int i=0;i<cells;i++)channel[i]*=mask[i];
                 boxBlur(channel,lw,lh,2,scratch);
                 for(int i=0;i<cells;i++)if(weights[i]>.0001f)channel[i]/=weights[i];
             }
         }
+        // Clean skin tone around each cell for whitening, spread wider than the brow cut-out so
+        // a cell inside the brow band receives the surrounding skin tone as reference.
+        float[] wRed=null,wGreen=null,wBlue=null;
+        if(white>0){
+            int wr=Math.max(4,Math.round(Math.min(lw,lh)*.10f));
+            float[][] ref=localSkinReference(core,red,green,blue,lw,lh,wr,scratch);
+            wRed=ref[0];wGreen=ref[1];wBlue=ref[2];
+        }
         float[] feather=mask.clone();
-        boxBlur(feather,lw,lh,Math.max(1,Math.min(lw,lh)/80),scratch);
+        int fr=Math.max(1,Math.min(lw,lh)/80);
+        boxBlur(feather,lw,lh,fr,scratch);
         for(int i=0;i<cells;i++)mask[i]=Math.min(mask[i],feather[i]);
+        // Whitening has its own mask (without the brow cut-outs), so feather it separately.
+        float[] coreFeather=white>0?core.clone():null;
+        if(coreFeather!=null){
+            boxBlur(coreFeather,lw,lh,fr,scratch);
+            for(int i=0;i<cells;i++)core[i]=Math.min(core[i],coreFeather[i]);
+        }
 
         int[] x0=new int[width],x1=new int[width];
         float[] xw=new float[width];
@@ -196,12 +332,51 @@ final class Portrait {
             x1[x]=Math.min(lw-1,x0[x]+1);
             xw[x]=fx-x0[x];
         }
+        // Rosy blush stays strongest over each cheek instead of tinting the whole face flat.
+        float cheekR=Math.max(4f,f.width()*w*.32f), invCheek=1f/(cheekR*cheekR);
+        float cAx=f.x[50]*w-left, cAy=f.y[50]*h-top, cBx=f.x[280]*w-left, cBy=f.y[280]*h-top;
         int bandH=Math.min(64,height);
         int[] pixels=new int[width*bandH];
         for(int y0=0;y0<height;y0+=bandH){
             check(stop);
             int rows=Math.min(bandH,height-y0);
             b.getPixels(pixels,0,width,left,top+y0,width,rows);
+            float[] fineLuma=null;
+            if(smooth>0){
+                // Pore-scale base (7x7 box) so part of the fine luminance can be kept after smoothing.
+                int halo=3,lr=rows+halo*2;
+                float[] lum=new float[lr*width],hb=new float[lr*width];
+                int[] line=new int[width];
+                for(int ry=0;ry<lr;ry++){
+                    int sy=Math.min(height-1,Math.max(0,y0+ry-halo));
+                    b.getPixels(line,0,width,left,top+sy,width,1);
+                    int off=ry*width;
+                    for(int x=0;x<width;x++){
+                        int c=line[x];
+                        lum[off+x]=luma(c>>16&255,c>>8&255,c&255);
+                    }
+                }
+                float scale=1f/(halo*2+1);
+                for(int ry=0;ry<lr;ry++){
+                    int off=ry*width;
+                    float sum=0;
+                    for(int k=-halo;k<=halo;k++)sum+=lum[off+Math.max(0,Math.min(width-1,k))];
+                    hb[off]=sum*scale;
+                    for(int x=1;x<width;x++){
+                        sum+=lum[off+Math.min(width-1,x+halo)]-lum[off+Math.max(0,x-halo-1)];
+                        hb[off+x]=sum*scale;
+                    }
+                }
+                fineLuma=new float[rows*width];
+                for(int yy=0;yy<rows;yy++){
+                    int cy=yy+halo;
+                    for(int x=0;x<width;x++){
+                        float sum=0;
+                        for(int k=-halo;k<=halo;k++)sum+=hb[(cy+k)*width+x];
+                        fineLuma[yy*width+x]=sum*scale;
+                    }
+                }
+            }
             for(int yy=0;yy<rows;yy++){
                 float fy=Math.min(lh-1,Math.max(0,(y0+yy+.5f)/factor-.5f));
                 int iy=(int)fy,r0=iy*lw,r1=Math.min(lh-1,iy+1)*lw;
@@ -212,32 +387,71 @@ final class Portrait {
                     float ax=xw[x],ax1=1f-ax,wy1=1f-wy;
                     float wa=ax1*wy1,wb=ax*wy1,wc=ax1*wy,wd=ax*wy;
                     float m=mask[r0+a0]*wa+mask[r0+a1]*wb+mask[r1+a0]*wc+mask[r1+a1]*wd;
-                    if(m<=.003f)continue;
+                    float mt=white>0?core[r0+a0]*wa+core[r0+a1]*wb+core[r1+a0]*wc+core[r1+a1]*wd:m;
+                    if(m<=.003f && mt<=.003f)continue;
                     int c=pixels[offset+x];
                     if((c>>>24)==0)continue;
                     float r=c>>16&255,g=c>>8&255,bl=c&255;
                     if(factor>1){
                         // Reject fine coloured details that disappeared into a grid average.
-                        m=Math.min(m,Math.max(similarity(r-g,g-bl,cheekA),similarity(r-g,g-bl,cheekB)));
-                        if(m<=.003f)continue;
+                        float sim=Math.max(similarity(r-g,g-bl,cheekA),similarity(r-g,g-bl,cheekB));
+                        m=Math.min(m,sim);
+                        if(white>0)mt=Math.min(mt,sim);
+                        if(m<=.003f && mt<=.003f)continue;
                     }
-                    float hf=0;
+                    float hf=0,srcLuma=luma(r,g,bl),spot=0;
+                    float sr=0,sg=0,sb=0;
                     if(detail){
-                        float br=red[r0+a0]*wa+red[r0+a1]*wb+red[r1+a0]*wc+red[r1+a1]*wd;
-                        float bg=green[r0+a0]*wa+green[r0+a1]*wb+green[r1+a0]*wc+green[r1+a1]*wd;
-                        float bb=blue[r0+a0]*wa+blue[r0+a1]*wb+blue[r1+a0]*wc+blue[r1+a1]*wd;
-                        float diff=luma(r,g,bl)-luma(br,bg,bb);
-                        float alpha=smooth*m*.9f/(1f+diff*diff/400f);
+                        sr=sRed[r0+a0]*wa+sRed[r0+a1]*wb+sRed[r1+a0]*wc+sRed[r1+a1]*wd;
+                        sg=sGreen[r0+a0]*wa+sGreen[r0+a1]*wb+sGreen[r1+a0]*wc+sGreen[r1+a1]*wd;
+                        sb=sBlue[r0+a0]*wa+sBlue[r0+a1]*wb+sBlue[r1+a0]*wc+sBlue[r1+a1]*wd;
+                        float br=sr,bg=sg,bb=sb;
+                        float diff=srcLuma-luma(br,bg,bb);
+                        if(blemish>0 && diff<-6f){
+                            // Dark specks (acne marks, freckles): blend toward the local skin tone and lift.
+                            spot=clamp01((-diff-6f)/14f);
+                            float bk=blemish*m*spot*.85f;
+                            r+=(br-r)*bk;g+=(bg-g)*bk;bl+=(bb-bl)*bk;
+                            r+=bk*7f;g+=bk*7f;bl+=bk*7f;
+                        }
+                        // Keep part of the fine high-frequency detail so full strength still reads as
+                        // skin with pores instead of a plastic smear.
+                        float alpha=smooth*m*.62f/(1f+diff*diff/500f);
                         r+=(br-r)*alpha;g+=(bg-g)*alpha;bl+=(bb-bl)*alpha;
-                        hf=diff*clarity*m*.9f;
+                        if(fineLuma!=null){
+                            float keep=TEXTURE_KEEP*alpha*(1f-.85f*spot);
+                            float d=(srcLuma-fineLuma[offset+x])*keep;
+                            r+=d;g+=d;bl+=d;
+                        }
+                        // Soft-limited unsharp mask: adds visible micro-contrast without
+                        // turning pores and sensor noise into harsh grit at 100%.
+                        hf=diff*clarity*m*.32f;
+                        hf=Math.max(-8f,Math.min(8f,hf));
                     }
                     if(white>0){
-                        float k=white*m*.22f;
-                        r+=k*(255f-r);g+=k*(255f-g);bl+=k*(255f-bl);
+                        // Lift luma with a slight desaturation so 100% reads as brighter, cleaner
+                        // skin while keeping the warm undertone instead of a chalky grey mask.
+                        // Brow hairs, lashes and stray strands are much darker than the clean skin
+                        // around them; fade whitening out on them so brows stay crisp instead of
+                        // leaving a blocked-out patch around the brow polygon.
+                        float refL=luma(
+                                wRed[r0+a0]*wa+wRed[r0+a1]*wb+wRed[r1+a0]*wc+wRed[r1+a1]*wd,
+                                wGreen[r0+a0]*wa+wGreen[r0+a1]*wb+wGreen[r1+a0]*wc+wGreen[r1+a1]*wd,
+                                wBlue[r0+a0]*wa+wBlue[r0+a1]*wb+wBlue[r1+a0]*wc+wBlue[r1+a1]*wd);
+                        float wg=refL<8f?0f:clamp01((srcLuma-.68f*refL)/Math.max(6f,.20f*refL));
+                        float k=white*mt*wg;
+                        float lift=k*.11f*(255f-srcLuma);
+                        float ds=1f-k*.12f;
+                        r=srcLuma+lift+(r-srcLuma)*ds;
+                        g=srcLuma+lift+(g-srcLuma)*ds;
+                        bl=srcLuma+lift+(bl-srcLuma)*ds;
                     }
                     if(rosy>0){
-                        float k=rosy*m;
-                        r+=k*11f;g-=k*2f;bl+=k*3f;
+                        float gx=x-cAx,gy=y0+yy-cAy,hx=x-cBx,hy=y0+yy-cBy;
+                        float best=Math.max(0f,1f-(gx*gx+gy*gy)*invCheek);
+                        best=Math.max(best,Math.max(0f,1f-(hx*hx+hy*hy)*invCheek));
+                        float k=rosy*m*(.15f+.85f*best);
+                        r+=k*24f;g-=k*3f;bl+=k*2f;
                     }
                     r+=hf;g+=hf;bl+=hf;
                     pixels[offset+x]=(c&0xff000000)|(clamp(Math.round(r))<<16)|(clamp(Math.round(g))<<8)|clamp(Math.round(bl));
@@ -245,6 +459,155 @@ final class Portrait {
             }
             b.setPixels(pixels,0,width,left,top+y0,width,rows);
         }
+    }
+
+    // Skin-weighted local tone. Starting from the face outline (without the brow cut-outs),
+    // iterative passes discard cells much darker than the current estimate, i.e. brow hairs
+    // and stray strands, so the reference converges on clean local skin with no polygon seam.
+    private static float[][] localSkinReference(float[] base,float[] red,float[] green,float[] blue,int lw,int lh,int radius,float[] scratch){
+        int cells=lw*lh;
+        float[] w=base.clone();
+        float[][] out=new float[3][cells];
+        float[][] src={red,green,blue};
+        for(int pass=0;pass<3;pass++){
+            float[] wb=w.clone();
+            boxBlur(wb,lw,lh,radius,scratch);
+            for(int c=0;c<3;c++){
+                float[] ch=out[c];
+                for(int i=0;i<cells;i++)ch[i]=src[c][i]*w[i];
+                boxBlur(ch,lw,lh,radius,scratch);
+                for(int i=0;i<cells;i++)if(wb[i]>.0001f)ch[i]/=wb[i];
+            }
+            if(pass==2)break;
+            for(int i=0;i<cells;i++){
+                if(base[i]<=0)continue;
+                float refL=luma(out[0][i],out[1][i],out[2][i]);
+                if(refL<8f){w[i]=0;continue;}
+                float cellL=luma(red[i],green[i],blue[i]);
+                w[i]=base[i]*clamp01((cellL-.80f*refL)/Math.max(3f,.10f*refL));
+            }
+        }
+        return out;
+    }
+
+    // ---- body skin whitening ---------------------------------------------------------------
+
+    // Body skin (neck, arms, hands, legs) gets the same luma lift as the face so touching skin
+    // keeps one colour. The selfie-multiclass mask decides where skin is; the face outline is
+    // crossfaded out because the face pass already whitens that area.
+    private static void bodyWhiten(Bitmap b,float white,List<Faces.Face> faces,BodySkin.Mask seg,BooleanSupplier stop){
+        check(stop);
+        int w=b.getWidth(),h=b.getHeight();
+        int factor=Math.max(1,Math.round(Math.max(w,h)/360f));
+        int gw=(w+factor-1)/factor,gh=(h+factor-1)/factor,cells=gw*gh;
+        float[] cover=new float[cells];
+        if(faces!=null && !faces.isEmpty()){
+            Bitmap grid=Bitmap.createBitmap(gw,gh,Bitmap.Config.ARGB_8888);
+            try{
+                Canvas c=new Canvas(grid);
+                Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
+                pen.setColor(Color.WHITE);
+                for(Faces.Face f:faces)c.drawPath(contour(f,OUTLINE,w,h,0,0,factor),pen);
+                int[] px=new int[cells];
+                grid.getPixels(px,0,gw,0,0,gw,gh);
+                for(int i=0;i<cells;i++)cover[i]=(px[i]&255)/255f;
+            }finally{grid.recycle();}
+        }
+        float[] segW=new float[cells],skinW=new float[cells];
+        for(int gy=0;gy<gh;gy++){
+            float sy=((gy+.5f)*factor)*seg.h/(float)h-.5f;
+            int base=gy*gw;
+            for(int gx=0;gx<gw;gx++){
+                float sx=((gx+.5f)*factor)*seg.w/(float)w-.5f;
+                float body=sampleBilinear(seg.body,seg.w,seg.h,sx,sy);
+                segW[base+gx]=body;
+                skinW[base+gx]=body*Math.max(0f,1f-cover[base+gx]);
+            }
+        }
+        // Cell tone, then a skin-weighted blur as the local body-skin brightness reference.
+        float[] red=new float[cells],green=new float[cells],blue=new float[cells];
+        int[] count=new int[cells];
+        int stride=Math.max(1,factor/2);
+        int[] row=new int[w];
+        for(int y=0;y<h;y+=stride){
+            if((y&127)==0)check(stop);
+            b.getPixels(row,0,w,0,y,w,1);
+            int base=y/factor*gw;
+            for(int x=0;x<w;x+=stride){
+                int i=base+x/factor,c=row[x];
+                if((c>>>24)==0)continue;
+                red[i]+=c>>16&255;green[i]+=c>>8&255;blue[i]+=c&255;
+                count[i]++;
+            }
+        }
+        for(int i=0;i<cells;i++){
+            if(count[i]==0)continue;
+            float k=1f/count[i];
+            red[i]*=k;green[i]*=k;blue[i]*=k;
+        }
+        float[] weights=segW.clone(),scratch=new float[cells];
+        boxBlur(weights,gw,gh,2,scratch);
+        float[] refL=new float[cells];
+        for(float[] channel:new float[][]{red,green,blue}){
+            for(int i=0;i<cells;i++)channel[i]*=segW[i];
+            boxBlur(channel,gw,gh,2,scratch);
+            for(int i=0;i<cells;i++)if(weights[i]>.0001f)channel[i]/=weights[i];
+        }
+        for(int i=0;i<cells;i++)if(weights[i]>.0001f)refL[i]=luma(red[i],green[i],blue[i]);
+
+        int[] x0=new int[w],x1=new int[w];
+        float[] xw=new float[w];
+        for(int x=0;x<w;x++){
+            float fx=Math.min(gw-1,Math.max(0,(x+.5f)/factor-.5f));
+            x0[x]=(int)fx;
+            x1[x]=Math.min(gw-1,x0[x]+1);
+            xw[x]=fx-x0[x];
+        }
+        int bandH=Math.min(64,h);
+        int[] pixels=new int[w*bandH];
+        for(int y0=0;y0<h;y0+=bandH){
+            check(stop);
+            int rows=Math.min(bandH,h-y0);
+            b.getPixels(pixels,0,w,0,y0,w,rows);
+            for(int yy=0;yy<rows;yy++){
+                float fy=Math.min(gh-1,Math.max(0,(y0+yy+.5f)/factor-.5f));
+                int iy=(int)fy,r0=iy*gw,r1=Math.min(gh-1,iy+1)*gw;
+                float wy=fy-iy,wy1=1f-wy;
+                int offset=yy*w;
+                for(int x=0;x<w;x++){
+                    int a0=x0[x],a1=x1[x];
+                    float ax=xw[x],ax1=1f-ax;
+                    float wa=ax1*wy1,wb=ax*wy1,wc=ax1*wy,wd=ax*wy;
+                    float sw=skinW[r0+a0]*wa+skinW[r0+a1]*wb+skinW[r1+a0]*wc+skinW[r1+a1]*wd;
+                    if(sw<=.003f)continue;
+                    int c=pixels[offset+x];
+                    if((c>>>24)==0)continue;
+                    float r=c>>16&255,g=c>>8&255,bl=c&255;
+                    float srcLuma=luma(r,g,bl);
+                    float lr=refL[r0+a0]*wa+refL[r0+a1]*wb+refL[r1+a0]*wc+refL[r1+a1]*wd;
+                    if(lr<8f)continue;
+                    // Stay off dark hair/straps and off bright clothes the mask may have caught.
+                    float low=clamp01((srcLuma-.68f*lr)/Math.max(6f,.20f*lr));
+                    float high=clamp01((1.55f*lr-srcLuma)/Math.max(6f,.18f*lr));
+                    float k=white*sw*Math.min(low,high);
+                    if(k<=.002f)continue;
+                    float lift=k*.11f*(255f-srcLuma);
+                    float ds=1f-k*.12f;
+                    r=srcLuma+lift+(r-srcLuma)*ds;
+                    g=srcLuma+lift+(g-srcLuma)*ds;
+                    bl=srcLuma+lift+(bl-srcLuma)*ds;
+                    pixels[offset+x]=(c&0xff000000)|(clamp(Math.round(r))<<16)|(clamp(Math.round(g))<<8)|clamp(Math.round(bl));
+                }
+            }
+            b.setPixels(pixels,0,w,0,y0,w,rows);
+        }
+    }
+
+    private static float sampleBilinear(float[] data,int w,int h,float x,float y){
+        float fx=Math.min(w-1,Math.max(0,x)),fy=Math.min(h-1,Math.max(0,y));
+        int ix=(int)fx,iy=(int)fy,ix1=Math.min(w-1,ix+1),iy1=Math.min(h-1,iy+1);
+        float ax=fx-ix,ay=fy-iy,ax1=1f-ax,ay1=1f-ay;
+        return data[iy*w+ix]*ax1*ay1+data[iy*w+ix1]*ax*ay1+data[iy1*w+ix]*ax1*ay+data[iy1*w+ix1]*ax*ay;
     }
 
     /** In-place separable box blur with clamped borders. */
@@ -284,7 +647,7 @@ final class Portrait {
         return new float[]{cx,cy};
     }
 
-    private static void eyes(Bitmap b,Faces.Face f,float s,BooleanSupplier stop){
+    private static void eyes(Bitmap b,Faces.Face f,float bright,float under,BooleanSupplier stop){
         int w=b.getWidth(), h=b.getHeight();
         float[][] corners={
                 {f.x[33]*w,f.y[33]*h,f.x[133]*w,f.y[133]*h},
@@ -300,8 +663,8 @@ final class Portrait {
             float direction=(e==0?1f:-1f)/eyeW;
             float cos=(ex2-ex1)*direction,sin=(ey2-ey1)*direction;
             float cx=centers[e][0], cy=centers[e][1];
-            float rx=Math.max(4f,eyeW*.62f), ry=Math.max(3f,eyeW*.34f);
-            float extent=Math.max(1.1f*rx,2.2f*ry);
+            float rx=Math.max(4f,eyeW*.50f), ry=Math.max(3f,eyeW*.23f);
+            float extent=Math.max(rx*1.13f,ry*2.22f);
             int x0=Math.max(0,(int)Math.floor(cx-extent)), x1=Math.min(w-1,(int)Math.ceil(cx+extent));
             int y0=Math.max(0,(int)Math.floor(cy-extent)), y1=Math.min(h-1,(int)Math.ceil(cy+extent));
             if(x1<x0 || y1<y0)continue;
@@ -314,26 +677,40 @@ final class Portrait {
                 for(int x=x0;x<=x1;x++){
                     float u=((x-cx)*cos+(y-cy)*sin)/rx;
                     float dyy=((y-cy)*cos-(x-cx)*sin)/ry;
-                    float dxx=u/1.06f;
-                    float t=dxx*dxx+dyy*dyy;
-                    float eye=clamp01((1.05f-t)/.32f);
-                    float ux=u/.92f,uyy=(dyy-1.3f)/.78f;
+                    float t=u*u+dyy*dyy;
+                    float eye=clamp01((1.0f-t)/.30f);
+                    // Under-lid ellipse for tear troughs: soft over its whole falloff so its rim
+                    // is not visible as an oval patch on the upper cheek.
+                    float ux=u/1.05f,uyy=(dyy-1.30f)/.85f;
                     float ut=ux*ux+uyy*uyy;
-                    float under=clamp01((1.02f-ut)/.38f);
-                    if(eye<=0 && under<=0)continue;
+                    float bag=clamp01((1.15f-ut)/1.15f);
+                    if(eye<=0 && bag<=0)continue;
                     int c=px[row+x-x0];
                     float r=c>>16&255, g=c>>8&255, bl=c&255;
                     float l=luma(r,g,bl);
-                    if(eye>0){
-                        float k=s*eye;
-                        float lift=k*.20f*(255f-l);
+                    if(eye>0 && bright>0){
+                        // Lift the iris and eye white a little, leaving the pupil dark (a lift on
+                        // near-black would turn it grey) and highlights untouched, so 100% reads as
+                        // bright eyes rather than a milky cast.
+                        float a=clamp01((l-28f)/40f);
+                        float hi=l>175f?clamp01((232f-l)/57f):1f;
+                        float k=bright*eye*a*hi;
+                        float lift=k*.07f*(255f-l);
                         r+=lift;g+=lift;bl+=lift;
-                        r+=(r-l)*k*.18f;g+=(g-l)*k*.18f;bl+=(bl-l)*k*.18f;
+                        float sat=k*.08f;
+                        r+=(r-l)*sat;g+=(g-l)*sat;bl+=(bl-l)*sat;
                     }
-                    if(under>0){
-                        float k=s*under;
-                        float lift=k*.17f*(255f-l);
-                        r+=lift+4f*k;g+=lift+2f*k;bl+=lift-3f*k;
+                    if(bag>0 && under>0){
+                        // Brighten the tear trough only where it is noticeably darker than skin,
+                        // and only gently, so it reads as less tired instead of painted on.
+                        float dark=clamp01((150f-l)/50f);
+                        float k=bag*under*dark;
+                        if(k>0){
+                            float lift=k*.06f*(255f-l);
+                            r+=lift+1.2f*k;g+=lift+1.5f*k;bl+=lift+1.0f*k;
+                            float tone=k*.06f;
+                            r+=(l-r)*tone;g+=(l-g)*tone;bl+=(l-bl)*tone;
+                        }
                     }
                     px[row+x-x0]=(c&0xff000000)|(clamp(Math.round(r))<<16)|(clamp(Math.round(g))<<8)|clamp(Math.round(bl));
                 }
@@ -389,6 +766,113 @@ final class Portrait {
         b.setPixels(px,0,bw,x0,y0,bw,bh);
     }
 
+    private static void lips(Bitmap b,Faces.Face f,float s,BooleanSupplier stop){
+        int w=b.getWidth(), h=b.getHeight();
+        float minX=Float.MAX_VALUE,minY=Float.MAX_VALUE,maxX=-Float.MAX_VALUE,maxY=-Float.MAX_VALUE;
+        for(int i:OUTER_LIPS){
+            float x=f.x[i]*w, y=f.y[i]*h;
+            if(x<minX)minX=x;
+            if(x>maxX)maxX=x;
+            if(y<minY)minY=y;
+            if(y>maxY)maxY=y;
+        }
+        float lipW=maxX-minX;
+        if(lipW<4 || maxY-minY<2)return;
+        int pad=Math.max(1,Math.round(lipW*.03f));
+        int x0=Math.max(0,(int)Math.floor(minX)-pad), x1=Math.min(w-1,(int)Math.ceil(maxX)+pad);
+        int y0=Math.max(0,(int)Math.floor(minY)-pad), y1=Math.min(h-1,(int)Math.ceil(maxY)+pad);
+        if(x1<=x0 || y1<=y0)return;
+        int bw=x1-x0+1, bh=y1-y0+1;
+        int[] px=new int[bw*bh];
+        b.getPixels(px,0,bw,x0,y0,bw,bh);
+        float[] mask=new float[bw*bh];
+        for(int y=0;y<bh;y++){
+            if((y&31)==0)check(stop);
+            float py=y0+y+.5f;
+            for(int x=0;x<bw;x++){
+                float pxx=x0+x+.5f;
+                if(!inside(OUTER_LIPS,f,pxx,py,w,h))continue;
+                if(inside(INNER_LIPS,f,pxx,py,w,h))continue;
+                mask[y*bw+x]=1f;
+            }
+        }
+        boxBlur(mask,bw,bh,Math.max(1,Math.round(lipW*.03f)),new float[bw*bh]);
+        for(int i=0;i<px.length;i++){
+            float k=s*mask[i];
+            if(k<=.002f)continue;
+            int c=px[i];
+            float r=c>>16&255,g=c>>8&255,bl=c&255;
+            float l=luma(r,g,bl);
+            // Rose tint scaled to the pixel's own brightness: deeper lips stay deep, highlights
+            // stay highlights, and lip texture is preserved instead of painted flat pink.
+            float tf=Math.max(.35f,l/125f);
+            float tr=Math.min(255f,215f*tf), tg=Math.min(255f,92f*tf), tb=Math.min(255f,58f*tf);
+            r+=(tr-r)*k*.72f;
+            g+=(tg-g)*k*.72f;
+            bl+=(tb-bl)*k*.72f;
+            px[i]=(c&0xff000000)|(clamp(Math.round(r))<<16)|(clamp(Math.round(g))<<8)|clamp(Math.round(bl));
+        }
+        b.setPixels(px,0,bw,x0,y0,bw,bh);
+    }
+
+    // Bright ridge down the bridge with soft shadows either side: a light contour for the nose.
+    private static void noseShade(Bitmap b,Faces.Face f,float s,BooleanSupplier stop){
+        int w=b.getWidth(), h=b.getHeight();
+        float nx0=f.x[168]*w, ny0=f.y[168]*h, nx1=f.x[4]*w, ny1=f.y[4]*h;
+        float dx=nx1-nx0, dy=ny1-ny0;
+        float len=(float)Math.hypot(dx,dy);
+        if(len<6)return;
+        float ux=dx/len, uy=dy/len, qx=-uy, qy=ux;
+        float noseW=(float)Math.hypot((f.x[NOSE_R]-f.x[NOSE_L])*w,(f.y[NOSE_R]-f.y[NOSE_L])*h);
+        if(noseW<4)return;
+        float hlR=noseW*.17f, sh0=noseW*.34f, sh1=noseW*.80f, reach=noseW*.86f;
+        int x0=Math.max(0,(int)Math.floor(Math.min(nx0,nx1)-reach));
+        int x1=Math.min(w-1,(int)Math.ceil(Math.max(nx0,nx1)+reach));
+        int y0=Math.max(0,(int)Math.floor(Math.min(ny0,ny1)-reach));
+        int y1=Math.min(h-1,(int)Math.ceil(Math.max(ny0,ny1)+reach));
+        if(x1<x0 || y1<y0)return;
+        int bw=x1-x0+1, bh=y1-y0+1;
+        int[] px=new int[bw*bh];
+        b.getPixels(px,0,bw,x0,y0,bw,bh);
+        for(int y=y0;y<=y1;y++){
+            if((y&31)==0)check(stop);
+            int row=(y-y0)*bw;
+            for(int x=x0;x<=x1;x++){
+                float rx=x+.5f-nx0, ry=y+.5f-ny0;
+                float t=(rx*ux+ry*uy)/len;
+                if(t<=-.05f || t>=1.08f)continue;
+                float lat=Math.abs(rx*qx+ry*qy);
+                if(lat>=sh1)continue;
+                float along=clamp01((t+.05f)/.12f)*clamp01((1.08f-t)/.18f);
+                int c=px[row+x-x0];
+                float r=c>>16&255,g=c>>8&255,bl=c&255;
+                float l=luma(r,g,bl);
+                float add=0;
+                if(lat<hlR){
+                    float q=1f-lat/hlR;
+                    add=s*along*q*q*.20f*(255f-l);
+                } else if(lat>sh0){
+                    float u=(lat-sh0)/(sh1-sh0);
+                    add=-s*along*(float)Math.sin(u*Math.PI)*.18f*l;
+                }
+                if(add==0)continue;
+                r+=add;g+=add;bl+=add;
+                px[row+x-x0]=(c&0xff000000)|(clamp(Math.round(r))<<16)|(clamp(Math.round(g))<<8)|clamp(Math.round(bl));
+            }
+        }
+        b.setPixels(px,0,bw,x0,y0,bw,bh);
+    }
+
+    private static boolean inside(int[] poly,Faces.Face f,float px,float py,int w,int h){
+        boolean in=false;
+        for(int i=0,j=poly.length-1;i<poly.length;j=i++){
+            float xi=f.x[poly[i]]*w, yi=f.y[poly[i]]*h;
+            float xj=f.x[poly[j]]*w, yj=f.y[poly[j]]*h;
+            if((yi>py)!=(yj>py) && px<(xj-xi)*(py-yi)/(yj-yi)+xi)in=!in;
+        }
+        return in;
+    }
+
     // ---- liquify ---------------------------------------------------------------------------
 
     private static void warp(Bitmap b,Faces.Face f,int[] amount,BooleanSupplier stop){
@@ -397,11 +881,12 @@ final class Portrait {
         if(faceW<8 || faceH<8)return;
         float axis=(f.x[AXIS_L]+f.x[AXIS_R])*.5f*w;
         float slim=amount[Recipe.SLIM]/100f, big=amount[Recipe.EYES]/100f, nose=amount[Recipe.NOSE]/100f;
+        float chin=amount[Recipe.CHIN]/100f;
         int cpCount=0;
-        int maxCp=SLIM_IDX.length+8;
+        int maxCp=SLIM_IDX.length+32;
         float[] cpx=new float[maxCp], cpy=new float[maxCp], cdx=new float[maxCp], cdy=new float[maxCp], cpr=new float[maxCp];
         if(slim>0){
-            float radius=faceW*.20f;
+            float radius=faceW*.15f;
             for(int i=0;i<SLIM_IDX.length;i++){
                 int idx=SLIM_IDX[i];
                 float px=f.x[idx]*w, py=f.y[idx]*h;
@@ -411,12 +896,26 @@ final class Portrait {
             }
         }
         if(nose>0){
-            float radius=faceW*.13f;
+            float radius=faceW*.10f;
             for(int idx:new int[]{NOSE_L,NOSE_R}){
                 float px=f.x[idx]*w, py=f.y[idx]*h;
                 float dx=(axis-px)*nose*NOSE_FACTOR;
                 if(Math.abs(dx)<.05f)continue;
                 cpx[cpCount]=px;cpy[cpCount]=py;cdx[cpCount]=dx;cdy[cpCount]=0;cpr[cpCount]=radius;cpCount++;
+            }
+        }
+        if(chin>0){
+            // Pair each left/right landmark and move both by the same amount toward each other.
+            // A tilted head puts the mesh axis off the true midline, and a distance-proportional
+            // push then pulls one side much harder than the other, skewing the mouth.
+            float radius=faceW*.19f;
+            for(int i=0;i<CHIN_IDX.length;i+=2){
+                float lx=f.x[CHIN_IDX[i]]*w, ly=f.y[CHIN_IDX[i]]*h;
+                float rx=f.x[CHIN_IDX[i+1]]*w, ry=f.y[CHIN_IDX[i+1]]*h;
+                float dx=Math.max(0f,(rx-lx)*.5f)*chin*CHIN_FACTOR*CHIN_WEIGHT[i];
+                if(dx<.05f)continue;
+                cpx[cpCount]=lx;cpy[cpCount]=ly;cdx[cpCount]=dx;cdy[cpCount]=0;cpr[cpCount]=radius;cpCount++;
+                cpx[cpCount]=rx;cpy[cpCount]=ry;cdx[cpCount]=-dx;cdy[cpCount]=0;cpr[cpCount]=radius;cpCount++;
             }
         }
         float[] lensCx=new float[2], lensCy=new float[2], lensR=new float[2];

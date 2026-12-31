@@ -89,10 +89,30 @@ public class PortraitStyleTest {
         old.remove("faceIndex");
         assertFalse(Recipe.parse(old.toString()).faceEdited());
         old.put("portrait",new JSONArray(new int[]{100,40,23,15}));
-        int[] expected={100,40,23,0,0,0,0,15,0};
+        int[] expected={100,40,23,0,0,0,0,15,0,0,0,0,0,0};
         assertArrayEquals(expected,ColorPresets.decode(old.toString()).face);
         Recipe migrated=Recipe.parse(old.toString());
         assertArrayEquals(expected,Recipe.parse(migrated.json()).face);
+    }
+
+    @Test public void legacyNineSlotPresetAndBundlePadNewSlots() throws JSONException {
+        JSONObject old=ColorPresets.encode(new Recipe());
+        old.put("face",new JSONArray(new int[]{10,20,30,40,50,60,70,80,90}));
+        int[] expected={10,20,30,40,50,60,70,80,90,0,0,0,0,0};
+        assertArrayEquals(expected,ColorPresets.decode(old.toString()).face);
+
+        android.os.Bundle state=new Recipe().save();
+        state.putIntArray("face",new int[]{10,20,30,40,50,60,70,80,90});
+        assertArrayEquals(expected,new Recipe(state).face);
+    }
+
+    @Test public void newSlotsSurviveRecipeRoundTrip() throws JSONException {
+        Recipe p=new Recipe();
+        p.face[Recipe.BLEMISH]=31;p.face[Recipe.UNDEREYE]=42;p.face[Recipe.NOSE_HL]=53;
+        p.face[Recipe.CHIN]=64;p.face[Recipe.LIP]=75;
+        Recipe restored=Recipe.parse(p.json());
+        assertArrayEquals(p.face,restored.face);
+        assertArrayEquals(p.face,new Recipe(p.save()).face);
     }
 
     @Test public void legacyPortraitRequiresFourValidIntensities() throws JSONException {

@@ -38,11 +38,16 @@ final class Recipe {
     int size=24, opacity=80;
     float wx=1,wy=1;
     // Portrait: skin texture first, then local features and liquify. Index order is shared by UI and presets.
-    static final int SMOOTH=0,WHITEN=1,ROSY=2,CLARITY=3,SLIM=4,EYES=5,NOSE=6,BRIGHT=7,TEETH=8;
-    static final String[] FACE_NAMES={"磨皮","美白","红润","清晰","瘦脸","大眼","瘦鼻","亮眼","白牙"};
+    static final int SMOOTH=0,WHITEN=1,ROSY=2,CLARITY=3,SLIM=4,EYES=5,NOSE=6,BRIGHT=7,TEETH=8,
+            BLEMISH=9,UNDEREYE=10,NOSE_HL=11,CHIN=12,LIP=13;
+    static final String[] FACE_NAMES={"磨皮","美白","红润","清晰","瘦脸","大眼","瘦鼻","亮眼","白牙",
+            "祛斑","去黑眼圈","鼻影","下巴","唇色"};
     static final String[] FACE_TIPS={"柔化肤质  ·  保留边缘","提亮肤色  ·  减淡暗沉","增加好气色  ·  自然红润",
             "还原纹理  ·  强化细节","收窄脸颊轮廓","放大双眼","收窄鼻翼","提亮眼神  ·  减淡黑眼圈",
-            "淡化牙黄"};
+            "淡化牙黄","淡化痘痘与斑点","提亮眼周  ·  淡化黑眼圈","鼻梁提亮  ·  两侧修容",
+            "收窄下颌  ·  下巴更立体","提升唇部气色"};
+    /** Slots written by v2.6 and earlier; later additions sit after them so old presets only need zero padding. */
+    static final int LEGACY_FACE_COUNT=9;
     static final int FACE_COUNT=FACE_NAMES.length;
     // Weights of the removed one-tap slider; kept to fold old presets and saved states into manual values.
     private static final int[] LEGACY_AUTO={55,32,24,14,36,34,26,30,26};
@@ -104,7 +109,7 @@ final class Recipe {
                 (faceIndex==other.faceIndex && faceX==other.faceX && faceY==other.faceY));
     }
     boolean featuresEdited(){
-        for(int k=SLIM;k<FACE_COUNT;k++)if(face[k]!=0)return true;
+        for(int k=SLIM;k<FACE_COUNT;k++)if(k!=BLEMISH && face[k]!=0)return true;
         return false;
     }
     static int[] fromLegacyPortrait(int[] old){
@@ -119,7 +124,7 @@ final class Recipe {
     /** Legacy one-tap value folded into manual slots, each clipped to the slider range. */
     static void foldLegacyAuto(int[] face,int auto){
         if(auto<=0)return;
-        for(int i=0;i<FACE_COUNT;i++)
+        for(int i=0;i<Math.min(FACE_COUNT,LEGACY_AUTO.length);i++)
             face[i]=Math.min(100,Math.max(0,face[i])+Math.round(auto*LEGACY_AUTO[i]/100f));
     }
     void watermarkFrom(Recipe other) {
@@ -216,8 +221,10 @@ final class Recipe {
         logo=state.getString("logo","");
         mark=state.getBoolean("mark",false) && !logo.isEmpty();
         int[] savedFace=state.getIntArray("face");
-        if(savedFace!=null && savedFace.length==FACE_COUNT)face=savedFace.clone();
-        else{
+        if(savedFace!=null && (savedFace.length==FACE_COUNT || savedFace.length==LEGACY_FACE_COUNT)){
+            face=new int[FACE_COUNT];
+            System.arraycopy(savedFace,0,face,0,Math.min(savedFace.length,FACE_COUNT));
+        } else {
             int[] old=state.getIntArray("portrait");
             if(old!=null&&old.length==4)face=fromLegacyPortrait(old);
         }

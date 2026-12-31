@@ -32,7 +32,32 @@ final class ColorPresets {
         sun.tune[Recipe.SHADOWS]=20;
         sun.tune[Recipe.VIBRANCE]=9;
         sun.curves.set(Curves.RGB,new int[]{0,7,118,131,255,250});
+        sun.face[Recipe.SMOOTH]=22;
+        sun.face[Recipe.WHITEN]=14;
+        sun.face[Recipe.ROSY]=8;
+        sun.face[Recipe.BRIGHT]=12;
         defaults.put("日光人像",sun);
+        Recipe clean=new Recipe();
+        clean.look=1;clean.strength=30;
+        clean.tune[Recipe.SHADOWS]=10;
+        clean.tune[Recipe.VIBRANCE]=6;
+        clean.face[Recipe.SMOOTH]=28;
+        clean.face[Recipe.WHITEN]=20;
+        clean.face[Recipe.ROSY]=12;
+        clean.face[Recipe.BLEMISH]=25;
+        clean.face[Recipe.BRIGHT]=15;
+        clean.face[Recipe.NOSE_HL]=12;
+        defaults.put("清透人像",clean);
+        Recipe texture=new Recipe();
+        texture.tune[Recipe.CONTRAST]=8;
+        texture.tune[Recipe.SATURATION]=-6;
+        texture.face[Recipe.SMOOTH]=15;
+        texture.face[Recipe.CLARITY]=22;
+        texture.face[Recipe.NOSE_HL]=20;
+        texture.face[Recipe.UNDEREYE]=18;
+        texture.face[Recipe.SLIM]=14;
+        texture.face[Recipe.CHIN]=12;
+        defaults.put("质感人像",texture);
         Recipe coast=new Recipe();
         coast.look=3;coast.strength=42;
         coast.tune[Recipe.HIGHLIGHTS]=-37;
@@ -84,6 +109,20 @@ final class ColorPresets {
         }
         return result;
     }
+    // Current presets carry every slot; older presets stop at the legacy count and pad with zeroes.
+    private static int[] faceValues(JSONArray values) throws JSONException {
+        int length=values.length();
+        if(length!=Recipe.FACE_COUNT && length!=Recipe.LEGACY_FACE_COUNT)throw new JSONException("portrait size");
+        int[] result=new int[Recipe.FACE_COUNT];
+        for(int i=0;i<length;i++){
+            Object value=values.get(i);
+            if(!(value instanceof Number))throw new JSONException("portrait value");
+            double n=((Number)value).doubleValue();
+            if(n<0 || n>100 || n!=(int)n)throw new JSONException("portrait value");
+            result[i]=(int)n;
+        }
+        return result;
+    }
     static Recipe decode(String json) throws JSONException {
         JSONObject data=new JSONObject(json);
         Recipe p=new Recipe();
@@ -114,7 +153,7 @@ final class ColorPresets {
             p.curves.set(i,xy);
         }
         if(data.has("face")){
-            p.face=portraitValues(data.getJSONArray("face"),Recipe.FACE_COUNT);
+            p.face=faceValues(data.getJSONArray("face"));
         }else if(data.has("portrait")){
             p.face=Recipe.fromLegacyPortrait(portraitValues(data.getJSONArray("portrait"),4));
         }

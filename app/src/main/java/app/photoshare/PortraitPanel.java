@@ -8,9 +8,15 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 
-/** Portrait retouch panel: skin / shape groups, face target picking and detection. */
+/** Portrait retouch panel: skin / features / contour groups, face target picking and detection. */
 final class PortraitPanel {
     private static final int TEXT=Editor.TEXT,SOFT=Editor.SOFT,ACCENT=Editor.ACCENT,FADED=Editor.FADED;
+    // Skin items apply to every detected face; features and contour apply to the selected face only.
+    static final String[] GROUPS={"肤质","五官","轮廓"};
+    static final int[][] GROUP_ITEMS={
+            {Recipe.SMOOTH,Recipe.WHITEN,Recipe.ROSY,Recipe.CLARITY,Recipe.BLEMISH},
+            {Recipe.EYES,Recipe.BRIGHT,Recipe.UNDEREYE,Recipe.TEETH,Recipe.NOSE,Recipe.NOSE_HL,Recipe.LIP},
+            {Recipe.SLIM,Recipe.CHIN}};
 
     private final Editor e;
     int faceGroup;
@@ -94,14 +100,13 @@ final class PortraitPanel {
         int selected=faces.indexOf(p.targetFace(faces));
         LinearLayout tabs=e.row();
         tabs.setPadding(e.dp(10),0,e.dp(10),0);
-        String[] names={"肤质","塑形"};
-        for(int group=0;group<names.length;group++){
+        for(int group=0;group<GROUPS.length;group++){
             int value=group;
             boolean active=faceGroup==value;
-            TextView chip=e.label(names[group],13,active?ACCENT:TEXT,true);
+            TextView chip=e.label(GROUPS[group],13,active?ACCENT:TEXT,true);
             chip.setPadding(e.dp(13),0,e.dp(13),0);
             chip.setBackground(e.shape(active?FADED:0xff262a31,17,active?0xff437762:0));
-            e.action(chip,names[group]+(active?"，已展开":"，展开"),()->{
+            e.action(chip,GROUPS[group]+(active?"，已展开":"，展开"),()->{
                 if(faceGroup==value)return;
                 faceGroup=value;
                 e.compact();e.panel();
@@ -140,8 +145,13 @@ final class PortraitPanel {
         LinearLayout sliders=e.col();
         scroll.addView(sliders);
         e.controls.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        int first=faceGroup==0?0:Recipe.SLIM,end=faceGroup==0?Recipe.SLIM:Recipe.FACE_COUNT;
-        for(int k=first;k<end;k++)faceSlider(sliders,p,k,faceGroup==0?!faces.isEmpty():selected>=0);
+        for(int slot:GROUP_ITEMS[faceGroup])faceSlider(sliders,p,slot,faceGroup==0?!faces.isEmpty():selected>=0);
+    }
+
+    /** Controls height in dp: tab row, hint line and one row per slider in the current group. */
+    int panelHeight(boolean shortScreen){
+        if(shortScreen)return 144;
+        return 64+40*GROUP_ITEMS[Math.max(0,Math.min(GROUP_ITEMS.length-1,faceGroup))].length;
     }
 
     private void faceSlider(LinearLayout sliders,Recipe p,int slot,boolean enabled){

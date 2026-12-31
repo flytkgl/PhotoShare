@@ -32,9 +32,8 @@ final class Recipe {
     int turns, ratio;
     float angle;
     RectF crop=new RectF(0,0,1,1);
-    String label="FRAME";
     String logo="";
-    boolean mark, dark;
+    boolean mark;
     int size=24, opacity=80;
     float wx=1,wy=1;
 
@@ -56,10 +55,8 @@ final class Recipe {
         watermarkFrom(other);
     }
     void watermarkFrom(Recipe other) {
-        label=other.label;
         logo=other.logo;
         mark=other.mark;
-        dark=other.dark;
         size=other.size;
         opacity=other.opacity;
         wx=other.wx;
@@ -75,8 +72,8 @@ final class Recipe {
                 sameWatermark(other);
     }
     boolean sameWatermark(Recipe other){
-        return label.equals(other.label) && logo.equals(other.logo) && mark==other.mark &&
-                dark==other.dark && size==other.size && opacity==other.opacity && wx==other.wx && wy==other.wy;
+        return logo.equals(other.logo) && mark==other.mark &&
+                size==other.size && opacity==other.opacity && wx==other.wx && wy==other.wy;
     }
     boolean colorChanged() {
         if(filterEdited()) return true;
@@ -89,7 +86,7 @@ final class Recipe {
     String json() throws org.json.JSONException {
         return ColorPresets.encode(this).put("frame",new org.json.JSONArray(
                 new float[]{turns,ratio,angle,crop.left,crop.top,crop.right,crop.bottom,wx,wy}))
-                .put("label",label).put("logo",logo).put("mark",mark).put("dark",dark)
+                .put("logo",logo).put("mark",mark)
                 .put("size",size).put("opacity",opacity).toString();
     }
     static Recipe parse(String value) throws org.json.JSONException {
@@ -100,9 +97,10 @@ final class Recipe {
         p.turns=a.getInt(0);p.ratio=a.getInt(1);p.angle=(float)a.getDouble(2);
         p.crop.set((float)a.getDouble(3),(float)a.getDouble(4),(float)a.getDouble(5),(float)a.getDouble(6));
         p.wx=(float)a.getDouble(7);p.wy=(float)a.getDouble(8);
-        p.label=json.getString("label");p.logo=json.getString("logo");
-        p.mark=json.getBoolean("mark");p.dark=json.getBoolean("dark");
-        p.size=json.getInt("size");p.opacity=json.getInt("opacity");
+        p.logo=json.optString("logo","");
+        p.mark=json.optBoolean("mark",false) && !p.logo.isEmpty();
+        p.size=json.optInt("size",24);p.opacity=json.optInt("opacity",80);
+        if(p.size<5 || p.size>80 || p.opacity<0 || p.opacity>100)throw new org.json.JSONException("watermark");
         return p;
     }
 
@@ -114,10 +112,8 @@ final class Recipe {
         curves.save(state);
         state.putFloatArray("frame",new float[]{angle,wx,wy});
         state.putParcelable("crop",new RectF(crop));
-        state.putString("label",label);
         state.putString("logo",logo);
         state.putBoolean("mark",mark);
-        state.putBoolean("dark",dark);
         return state;
     }
     Recipe(Bundle state) {
@@ -135,10 +131,8 @@ final class Recipe {
         float[] frame=state.getFloatArray("frame");
         angle=frame[0];wx=frame[1];wy=frame[2];
         crop=state.getParcelable("crop");
-        label=state.getString("label");
-        logo=state.getString("logo");
-        mark=state.getBoolean("mark");
-        dark=state.getBoolean("dark");
+        logo=state.getString("logo","");
+        mark=state.getBoolean("mark",false) && !logo.isEmpty();
     }
     // A centered, rotated safe frame keeps empty corners out of both the preview and export.
     static final class Frame {
@@ -177,24 +171,14 @@ final class Recipe {
         float halfW=.5f*Math.min(1,unit),halfH=.5f*Math.min(1,1/unit);
         crop.set(.5f-halfW,.5f-halfH,.5f+halfW,.5f+halfH);
     }
+    // Image watermark only: the mark is a bitmap referenced by key, never text.
     RectF watermark(Canvas canvas, RectF area, Bitmap image) {
-        if (!mark) return null;
+        if (!mark || logo.isEmpty() || image==null || image.getWidth()<=0 || image.getHeight()<=0) return null;
         Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
         float shortSide=Math.min(area.width(),area.height());
         float pad=shortSide*.034f;
-        boolean png=!logo.isEmpty();
-        if(png && image==null) return null;
-        float w,h;
-        if(png) {
-            w=area.width()*size*.01f;
-            h=w*image.getHeight()/image.getWidth();
-        } else {
-            pen.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-            pen.setTextSize(shortSide*size*.00165f);
-            pen.setLetterSpacing(.06f);
-            w=pen.measureText(label);
-            h=pen.descent()-pen.ascent();
-        }
+        float w=area.width()*size*.01f;
+        float h=w*image.getHeight()/image.getWidth();
         if(w<=0 || h<=0) return null;
         float f=Math.min(1,Math.min((area.width()-2*pad)/w,(area.height()-2*pad)/h));
         w*=f;
@@ -202,14 +186,8 @@ final class Recipe {
         float left=area.left+pad+wx*(area.width()-2*pad-w);
         float top=area.top+pad+wy*(area.height()-2*pad-h);
         RectF box=new RectF(left,top,left+w,top+h);
-        pen.setColor(dark?Color.BLACK:Color.WHITE);
         pen.setAlpha(Math.round(opacity*2.55f));
-        if(png) canvas.drawBitmap(image,null,box,pen);
-        else {
-            pen.setTextSize(pen.getTextSize()*f);
-            if(!dark) pen.setShadowLayer(shortSide*.002f,0,shortSide*.001f,0x60000000);
-            canvas.drawText(label,left,top-pen.ascent(),pen);
-        }
+        canvas.drawBitmap(image,null,box,pen);
         return box;
     }
 }

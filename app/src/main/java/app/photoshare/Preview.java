@@ -220,7 +220,10 @@ final class Preview extends View {
             removeCallbacks(compare);
             original=false;
             invalidate();
-            if(dragging&&handle!=0) editor.changed();
+            if(dragging&&handle!=0){
+                if(handle==6)editor.markMoved();
+                else editor.changed();
+            }
         }
         return true;
     }

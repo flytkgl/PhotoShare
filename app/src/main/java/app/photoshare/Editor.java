@@ -8,7 +8,6 @@ import android.graphics.drawable.*;
 import android.net.Uri;
 import android.os.*;
 import android.view.*;
-import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -115,11 +114,14 @@ public final class Editor extends Activity {
     }
     private final List<Shot> shots=new ArrayList<>();
     final Map<String,Bitmap> logos=new HashMap<>();
+    private Watermarks watermarks;
+    private final Map<String,Bitmap> markSamples=new HashMap<>();
+    private final Set<String> sampleLoading=new HashSet<>(),sampleFailed=new HashSet<>();
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService small=Executors.newSingleThreadExecutor();
     private final Handler ui=new Handler(Looper.getMainLooper());
     private Imaging imaging;
-    private int index,adjust,wmControl;
+    private int index,adjust;
     int tab=COLOR;
     private boolean busy, detailLoading, leaving;
     private volatile long request;
@@ -220,9 +222,9 @@ public final class Editor extends Activity {
         logos.put(key,null);
         small.execute(()->{
             try {
-                Bitmap logo=imaging.decode(Uri.parse(key),2048,4000000,false);
+                Bitmap logo=watermarks.load(key);
                 ui.post(()->{if(!leaving){logos.put(key,logo);preview.invalidate();}});
-            }catch(Exception|OutOfMemoryError ex){ui.post(()->{if(!leaving)toast("请重新选择图片水印");});}
+            }catch(Exception|OutOfMemoryError ex){ui.post(()->{if(!leaving){logos.remove(key);toast("水印图片无法读取，请重新选择");}});}
         });
     }
     private void pickMore(){
@@ -309,6 +311,7 @@ public final class Editor extends Activity {
         super.onCreate(saved);
         d=getResources().getDisplayMetrics().density;
         imaging=new Imaging(this);
+        watermarks=new Watermarks(this);
         getWindow().setStatusBarColor(Color.BLACK);
         getWindow().setBackgroundDrawable(new ColorDrawable(BG));
         getWindow().setNavigationBarColor(Color.BLACK);
@@ -342,7 +345,6 @@ public final class Editor extends Activity {
                 adjust=saved.getInt("adjustment");
                 reelOpen=saved.getBoolean("reelOpen");
                 panelOpen=saved.getBoolean("panelOpen",true);
-                wmControl=saved.getInt("wmControl");
             } else {
                 if(tab>=2)tab--;
                 adjust=saved.getInt("lightControl");
@@ -373,7 +375,6 @@ public final class Editor extends Activity {
         out.putInt("adjustment",adjust);
         out.putBoolean("reelOpen",reelOpen);
         out.putBoolean("panelOpen",panelOpen);
-        out.putInt("wmControl",wmControl);
         // Re-scan the unchanged photos instead of putting the whole album in the activity bundle.
         int count=0;
         for(Shot shot:shots){
@@ -469,19 +470,34 @@ public final class Editor extends Activity {
         }
         if(kind==LOGO && current()!=null) {
             Uri uri=uris.iterator().next();
-            try{getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);}
-            catch(SecurityException denied){toast("请选择能长期读取的本地水印");return;}
-            Recipe p=current();
+            Shot target=shots.get(index);
+            if(progress!=null)progress.dismiss();
+            progress=new AlertDialog.Builder(this).setMessage("正在导入水印…").setCancelable(false).show();
             small.execute(()->{
+                Bitmap bm=null;
                 try {
-                    Bitmap bm=imaging.decode(uri,2048,4000000,false);
+                    String key=watermarks.importImage(uri);
+                    bm=watermarks.load(key);
+                    Bitmap ready=bm;
                     ui.post(()->{
-                        if(leaving || current()!=p)return;
-                        logos.put(uri.toString(),bm);
-                        p.logo=uri.toString();p.mark=true;
+                        if(leaving)return;
+                        progress.dismiss();
+                        if(current()!=target.settings){ready.recycle();return;}
+                        logos.put(key,ready);
+                        Recipe p=current();
+                        p.logo=key;p.mark=true;
                         panel();changed();
+                        toast("已导入水印「"+watermarks.name(key)+"」");
                     });
-                }catch(Exception|OutOfMemoryError ex){ui.post(()->toast("水印图片读取失败"));}
+                }catch(Exception|OutOfMemoryError ex){
+                    if(bm!=null)bm.recycle();
+                    String message=ex instanceof java.io.IOException?ex.getMessage():null;
+                    ui.post(()->{
+                        if(leaving)return;
+                        progress.dismiss();
+                        toast(message==null?"水印图片读取失败":message);
+                    });
+                }
             });
             return;
         }
@@ -722,7 +738,7 @@ public final class Editor extends Activity {
         }
         boolean shortScreen=height>0 && height<dp(540);
         int panelHeight=dp(tab==PRESETS?100:filtering()?(shortScreen?108:127):
-                tab!=COLOR?104:!adjusting()?76:whiteBalance()?142:96);
+                tab==MARK?(shortScreen?148:158):tab!=COLOR?104:!adjusting()?76:whiteBalance()?142:96);
         if(controls.getLayoutParams().height!=panelHeight){
             controls.getLayoutParams().height=panelHeight;
             controls.requestLayout();
@@ -1013,7 +1029,7 @@ public final class Editor extends Activity {
             if(i!=0)new Imaging.Tone(p,null).apply(b,()->false);
             looks.add(b);
         }
-        if(filtering()||tab==PRESETS)panel();
+        if(filtering()||tab==PRESETS||tab==MARK)panel();
     }
     private void switchTab(int value) {
         if(value==CURVE && tab!=CURVE) {
@@ -1633,7 +1649,7 @@ public final class Editor extends Activity {
         if(adjusting()){tuningPanel(p);return;}
         toolBar=null;
         if(tab==COLOR){colorGroups(p);return;}
-        int lineH=controlH-dp(53);
+        int lineH=controlH-dp(tab==MARK?84:53);
         controls.addView(bar,new LinearLayout.LayoutParams(-1,lineH));
         if(filters) {
             filterStrip(line,bar,p,lineH);
@@ -1659,46 +1675,194 @@ public final class Editor extends Activity {
                 preview.resetZoom();panel();changed();
             });
         } else {
-            chip(line,"无",!p.mark,()->{p.mark=false;panel();changed();});
-            chip(line,"文字",p.mark&&p.logo.isEmpty(),()->textMark(p));
-            chip(line,"图片",p.mark&&!p.logo.isEmpty(),()->pick(LOGO));
-            if(p.logo.isEmpty())chip(line,p.dark?"黑色":"白色",p.mark,()->{
-                p.dark=!p.dark;p.mark=true;panel();changed();
-            });
-            chip(line,"位置",false,()->position(p));
-            chip(line,wmControl==0?"调透明度":"调大小",false,()->{wmControl=1-wmControl;panel();});
+            markStrip(line,bar,p,lineH);
         }
-        buildSlider(p,-1);
+        if(tab==MARK){
+            buildSlider(p,-1,0);
+            buildSlider(p,-1,1);
+        } else buildSlider(p,-1);
     }
     private void center(HorizontalScrollView bar,View item){
         bar.post(()->bar.scrollTo(Math.max(0,item.getLeft()+item.getWidth()/2-bar.getWidth()/2),0));
     }
-    private void textMark(Recipe p){
-        EditText input=new EditText(this);
-        input.setText(p.label);
-        input.setSelectAllOnFocus(true);
-        input.setSingleLine(true);
-        input.setHint("输入署名");
-        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
-        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});
-        FrameLayout container=new FrameLayout(this);
-        container.setPadding(dp(22),dp(10),dp(22),0);
-        container.addView(input);
-        new AlertDialog.Builder(this).setTitle("文字水印").setView(container)
-            .setPositiveButton("应用",(a,b)->{
-                String s=input.getText().toString().trim();
-                if(s.isEmpty()){toast("请输入水印文字");return;}
-                p.label=s;p.logo="";p.mark=true;panel();changed();
-            }).setNegativeButton("取消",null).show();
+    String watermarkName(Recipe p){
+        return p.logo.isEmpty()?"未启用":watermarks.name(p.logo);
+    }
+    private void markStrip(LinearLayout line,HorizontalScrollView bar,Recipe p,int height){
+        int side=Math.min(53,Math.round(height/d)-24);
+        LinearLayout add=col();
+        add.setGravity(Gravity.CENTER);
+        View plus=new Glyph(this,6,ACCENT);
+        plus.setPadding(dp(12),dp(10),dp(12),dp(10));
+        plus.setBackground(shape(FADED,9,0xff40675c));
+        add.addView(plus,lp(56,side));
+        space(add,3);
+        add.addView(label("导入水印",11,ACCENT,true),lp(-1,15));
+        action(add,"导入图片水印",()->pick(LOGO));
+        line.addView(add,lp(64,-1));gap(line,5);
+        markCard(line,bar,p,side,null,"无",false);
+        Map<String,String> entries=new LinkedHashMap<>(watermarks.entries());
+        if(p.mark && !p.logo.isEmpty() && !entries.containsKey(p.logo))
+            entries.put(p.logo,watermarkName(p));
+        for(Map.Entry<String,String> entry:entries.entrySet())
+            markCard(line,bar,p,side,entry.getKey(),entry.getValue(),watermarks.imported(entry.getKey()));
+        positionCard(line,p,side);
+    }
+    private void markCard(LinearLayout line,HorizontalScrollView bar,Recipe p,int side,String key,String name,boolean removable){
+        boolean selected=key==null?!p.mark:p.mark&&key.equals(p.logo);
+        LinearLayout item=col();
+        item.setGravity(Gravity.CENTER);
+        ImageView tile=new ImageView(this);
+        tile.setBackground(shape(LINE,9,0));
+        tile.setForeground(shape(0,9,selected?ACCENT:0));
+        tile.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        tile.setClipToOutline(true);
+        item.addView(tile,lp(56,side));
+        space(item,3);
+        TextView caption=label(name,11,selected?ACCENT:SOFT,true);
+        caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        item.addView(caption,lp(-1,15));
+        action(item,key==null?"不使用水印":"水印 "+name,()->{
+            if(key==null){if(p.mark){p.mark=false;panel();changed();}}
+            else chooseMark(p,key);
+        });
+        if(removable){
+            item.setOnLongClickListener(v->{
+                new AlertDialog.Builder(this).setTitle("从水印栏移除「"+name+"」？")
+                    .setMessage("本机会保留已修照片使用的水印图片。重新导入同一文件可恢复显示。")
+                    .setNegativeButton("取消",null)
+                    .setPositiveButton("移除",(dialog,k)->{watermarks.hide(key);panel();}).show();
+                return true;
+            });
+        }
+        line.addView(item,lp(key==null?61:76,-1));gap(line,4);
+        if(selected)center(bar,item);
+        if(key==null){tile.setImageBitmap(markNoneImage(side));return;}
+        Bitmap sample=markSamples.get(key);
+        if(sample==null){loadMarkSample(key);return;}
+        tile.setImageBitmap(markSwatch(sample,side));
+    }
+    // Cards preview the mark itself, never the photo being edited.
+    private Bitmap markSwatch(Bitmap mark,int side){
+        int w=Math.max(1,dp(56)),h=Math.max(1,dp(side));
+        Bitmap out=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+        Canvas c=new Canvas(out);
+        // A light mark needs a dark plate and vice versa; pick from the mark's own opaque pixels.
+        c.drawColor(markTone(mark)<136?0xffcfd4db:0xff3d434d);
+        float pad=Math.max(dp(4),Math.min(w,h)*.1f);
+        float fit=Math.min((w-2*pad)/mark.getWidth(),(h-2*pad)/mark.getHeight());
+        float mw=mark.getWidth()*fit,mh=mark.getHeight()*fit;
+        float left=(w-mw)/2f,top=(h-mh)/2f;
+        Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+        c.drawBitmap(mark,null,new RectF(left,top,left+mw,top+mh),paint);
+        return out;
+    }
+    private Bitmap markNoneImage(int side){
+        int w=Math.max(1,dp(56)),h=Math.max(1,dp(side));
+        Bitmap out=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+        Canvas c=new Canvas(out);
+        c.drawColor(LINE);
+        Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeJoin(Paint.Join.ROUND);
+        paint.setStrokeWidth(Math.max(dp(1.4f),Math.min(w,h)*.05f));
+        paint.setColor(SOFT);
+        float size=Math.min(w,h)*.40f,cx=w/2f,cy=h/2f;
+        c.drawRoundRect(cx-size/2,cy-size/2,cx+size/2,cy+size/2,size*.28f,size*.28f,paint);
+        c.drawLine(cx-size*.82f,cy+size*.82f,cx+size*.82f,cy-size*.82f,paint);
+        return out;
+    }
+    private static int markTone(Bitmap mark){
+        // Opaque core pixels describe the mark's colour; soft shadow or halo pixels are ignored first.
+        int[] floors={240,180,0};
+        for(int floor:floors){
+            long total=0;int weight=0;
+            int stepX=Math.max(1,mark.getWidth()/32),stepY=Math.max(1,mark.getHeight()/32);
+            for(int y=0;y<mark.getHeight();y+=stepY){
+                for(int x=0;x<mark.getWidth();x+=stepX){
+                    int argb=mark.getPixel(x,y);
+                    int alpha=argb>>>24;
+                    if(alpha<floor)continue;
+                    int r=(argb>>16)&255,g=(argb>>8)&255,b=argb&255;
+                    total+=(long)((r*54+g*183+b*19)>>8)*alpha;
+                    weight+=alpha;
+                }
+            }
+            if(weight>0)return (int)(total/weight);
+        }
+        return 255;
+    }
+    private void loadMarkSample(String key){
+        if(key==null || markSamples.containsKey(key) || sampleFailed.contains(key) || !sampleLoading.add(key))return;
+        small.execute(()->{
+            Bitmap result=null;
+            try{result=watermarks.load(key,512,512L*512);}
+            catch(Exception|OutOfMemoryError ignored){}
+            Bitmap loaded=result;
+            ui.post(()->{
+                sampleLoading.remove(key);
+                if(loaded==null){
+                    sampleFailed.add(key);
+                } else if(leaving){
+                    loaded.recycle();return;
+                } else markSamples.put(key,loaded);
+                if(!leaving && tab==MARK && panelOpen && !shots.isEmpty())panel();
+            });
+        });
+    }
+    private void chooseMark(Recipe p,String key){
+        if(p==current() && p.mark && p.logo.equals(key))return;
+        p.logo=key;p.mark=true;
+        restoreLogo(p);
+        panel();changed();
+    }
+    private void positionCard(LinearLayout line,Recipe p,int side){
+        LinearLayout item=col();
+        item.setGravity(Gravity.CENTER);
+        FrameLayout tile=new FrameLayout(this);
+        tile.setBackground(shape(LINE,9,0));
+        tile.setClipToOutline(true);
+        LinearLayout grid=col();
+        grid.setGravity(Gravity.CENTER);
+        int activeX=Math.round(p.wx*2),activeY=Math.round(p.wy*2);
+        for(int gy=0;gy<3;gy++){
+            LinearLayout r=row();
+            r.setGravity(Gravity.CENTER);
+            for(int gx=0;gx<3;gx++){
+                View dot=new View(this);
+                boolean on=gx==activeX&&gy==activeY;
+                dot.setBackground(shape(on?ACCENT:0x77ffffff,on?2.5f:1.5f,0));
+                LinearLayout.LayoutParams dotLp=lp(on?6:4,on?6:4);
+                dotLp.setMargins(dp(2),dp(2),dp(2),dp(2));
+                r.addView(dot,dotLp);
+            }
+            grid.addView(r);
+        }
+        tile.addView(grid,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
+        item.addView(tile,lp(56,side));
+        space(item,3);
+        item.addView(label("位置",11,SOFT,true),lp(-1,15));
+        action(item,"调整水印位置",()->{
+            if(!p.mark || p.logo.isEmpty()){toast("请先选择水印");return;}
+            position(p);
+        });
+        line.addView(item,lp(61,-1));gap(line,4);
+    }
+    void markMoved(){
+        changed();
+        if(tab==MARK && panelOpen)panel();
     }
     private void position(Recipe p) {
         String[] names={"左上","顶部居中","右上","左侧居中","正中","右侧居中","左下","底部居中","右下"};
         new AlertDialog.Builder(this).setTitle("水印位置").setItems(names,(dialog,k)->{
-            p.wx=(k%3)*.5f; p.wy=(k/3)*.5f;p.mark=true;
+            p.wx=(k%3)*.5f; p.wy=(k/3)*.5f;
             panel();changed();
         }).show();
     }
-    private void buildSlider(Recipe p,int k) {
+    private void buildSlider(Recipe p,int k) {buildSlider(p,k,-1);}
+    // mark: -1 regular control, 0 watermark opacity, 1 watermark size.
+    private void buildSlider(Recipe p,int k,int mark) {
         LinearLayout row=row();
         gap(row,14);
         TextView sliderLabel=label("",13,TEXT,true);
@@ -1709,41 +1873,41 @@ public final class Editor extends Activity {
         slider.setThumbTintList(ColorStateList.valueOf(ACCENT));
         slider.setSplitTrack(false);
         row.addView(sliderLabel,lp(k==Recipe.VIBRANCE?76:60,40));
-        row.addView(slider,weight(46));
+        row.addView(slider,weight(mark>=0?40:46));
         row.addView(sliderValue,lp(51,40));
         gap(row,9);
-        controls.addView(row,lp(-1,46));
+        controls.addView(row,lp(-1,mark>=0?40:46));
         int low=0,high=100,val;
         String what;
-        if(filtering()) {what="强度";val=p.hasFilter()?p.strength:0;}
+        if(mark==0){what="透明度";val=p.opacity;}
+        else if(mark==1){what="大小";low=5;high=80;val=p.size;}
+        else if(filtering()) {what="强度";val=p.hasFilter()?p.strength:0;}
         else if(adjusting()){
             what=Recipe.ADJUST[k];
             high=k==Recipe.HUE?180:100;
             low=-high;
             val=p.tune[k];
         }
-        else if(tab==CROP){what="拉直";low=-150;high=150;val=Math.round(p.angle*10);}
-        else if(wmControl==0){what="大小";low=5;high=80;val=p.size;}
-        else {what="透明度";val=p.opacity;}
+        else {what="拉直";low=-150;high=150;val=Math.round(p.angle*10);}
         sliderLabel.setText(what);
         slider.setMin(low);slider.setMax(high);slider.setProgress(val);
         slider.setContentDescription(what);
         if(adjusting()) sliderLabel.setTooltipText(Recipe.TIPS[k]);
         sliderValue.setText(valueLabel(k,val));
-        slider.setEnabled((!filtering() || p.hasFilter()) && (tab!=MARK || p.mark));
+        slider.setEnabled((!filtering() || p.hasFilter()) && (mark<0 || (p.mark && !p.logo.isEmpty())));
         slider.setAlpha(slider.isEnabled()?1:.37f);
         action(sliderValue,"复位"+what,()->{
             if(!slider.isEnabled())return;
-            int reset=filtering()?(p.lut.isEmpty()?75:100):tab==MARK?(wmControl==0?24:80):0;
+            int reset=mark==0?80:mark==1?24:filtering()?(p.lut.isEmpty()?75:100):0;
             slider.setProgress(reset);
-            setParameter(p,k,reset,false,sliderValue);
+            setParameter(p,k,reset,false,sliderValue,mark);
             changed();
         });
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             private boolean tracking;
             @Override public void onProgressChanged(SeekBar s,int i,boolean user) {
                 if(!user||current()!=p)return;
-                setParameter(p,k,i,tracking,sliderValue);
+                setParameter(p,k,i,tracking,sliderValue,mark);
                 if(!tracking)changed();
             }
             @Override public void onStartTrackingTouch(SeekBar s){tracking=true;}
@@ -1764,14 +1928,15 @@ public final class Editor extends Activity {
         }
         return n+"%";
     }
-    private void setParameter(Recipe p,int k,int n,boolean fast,TextView sliderValue) {
+    private void setParameter(Recipe p,int k,int n,boolean fast,TextView sliderValue,int mark) {
         if(filtering())p.strength=n;
         if(adjusting()){
             p.tune[k]=n;
             if(!fast)rememberDraft();
         }
         if(tab==CROP)p.angle=n*.1f;
-        if(tab==MARK) {if(wmControl==0)p.size=n;else p.opacity=n;}
+        if(mark==0)p.opacity=n;
+        if(mark==1)p.size=n;
         sliderValue.setText(valueLabel(k,n));
         if(adjusting()||filtering())render(fast);else preview.invalidate();
     }

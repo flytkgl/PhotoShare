@@ -88,6 +88,7 @@ public final class EditService extends Service {
             if(!AlbumMedia.hasWriteGrant(resolver,album.folder()))throw new IOException("请重新授权相册写入权限");
             Uri out=EditStore.outputFolder(resolver,album.folder(),true);
             Imaging imaging=new Imaging(this);
+            Watermarks watermarks=new Watermarks(this);
             int position=0;
             for(Map.Entry<String,EditStore.Edit> entry:batch.entrySet()){
                 if(stopped)return;
@@ -104,7 +105,7 @@ public final class EditService extends Service {
                     if(src==null)throw new IOException("找不到原片或文件已变更");
                     Recipe settings=Recipe.parse(item.recipe());
                     if(settings.mark && !settings.logo.isEmpty())
-                        logo=imaging.decode(Uri.parse(settings.logo),2048,4000000,false);
+                        logo=watermarks.load(settings.logo);
                     String stem=src.name().replaceFirst("\\.[^.]+$","");
                     if(stem.length()>52)stem=stem.substring(0,52);
                     String name=stem+"_成片_"+UUID.randomUUID().toString().substring(0,12)+".jpg";

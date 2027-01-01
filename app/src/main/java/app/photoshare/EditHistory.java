@@ -48,19 +48,20 @@ final class EditHistory {
 
     boolean hasDrafts(){return !drafts.isEmpty();}
     boolean hasRedrafts(){return !redrafts.isEmpty();}
-    boolean dirty(Recipe current){return baseline!=null && !Arrays.equals(baseline,current.tune);}
+    boolean dirty(Recipe current){return baseline!=null && !Arrays.equals(baseline,current.colorState());}
 
     void begin(Recipe current){
         historyOffset=0;
         drafts.clear();
         redrafts.clear();
-        if(baseline==null)baseline=current.tune.clone();
+        if(baseline==null)baseline=current.colorState();
     }
     void remember(Recipe current){
         int[] previous=drafts.isEmpty()?baseline:drafts.peekLast();
-        if(Arrays.equals(previous,current.tune))return;
+        int[] state=current.colorState();
+        if(Arrays.equals(previous,state))return;
         if(drafts.size()>=60)drafts.removeFirst();
-        drafts.addLast(current.tune.clone());
+        drafts.addLast(state);
         redrafts.clear();
     }
     /** Steps inside the live adjustment; false means the committed photo timeline should handle it. */
@@ -68,17 +69,17 @@ final class EditHistory {
         ArrayDeque<int[]> from=forward?redrafts:drafts;
         if(from.isEmpty())return false;
         (forward?drafts:redrafts).addLast(from.removeLast());
-        current.tune=(drafts.isEmpty()?baseline:drafts.peekLast()).clone();
+        current.applyColorState(drafts.isEmpty()?baseline:drafts.peekLast());
         return true;
     }
     boolean blocked(boolean forward){return forward && !drafts.isEmpty();}
     int offset(){return historyOffset;}
     void offset(int delta){historyOffset+=delta;}
     void clearRedrafts(){redrafts.clear();}
-    void rebase(Recipe current){baseline=current.tune.clone();}
+    void rebase(Recipe current){baseline=current.colorState();}
     boolean hasBaseline(){return baseline!=null;}
     int[] baseline(){return baseline;}
-    void restoreBaseline(int[] saved){baseline=saved;}
+    void restoreBaseline(int[] saved){baseline=saved!=null && saved.length==Recipe.STATE_SIZE?saved:null;}
     void reset(){
         baseline=null;
         historyOffset=0;

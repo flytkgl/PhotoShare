@@ -96,9 +96,11 @@ final class Imaging {
         final int saturation,vibrance,cosine,sine;
         final Curves.Map curves;
         private final CubeLut cube;
+        private final Grade.Table grade;
         private final float lutAmount;
         Tone(Recipe p,CubeLut lut) {
             cube=lut;
+            grade=Grade.bake(p);
             lutAmount=p.strength*.01f;
             curves=p.curves.edited()?new Curves.Map(p.curves):null;
             // exposure, contrast, highlights, shadows, temperature, saturation, tint, black level
@@ -183,6 +185,10 @@ final class Imaging {
                             int offset=curves.light[l]-l;
                             r=limit(r+offset);g=limit(g+offset);blue=limit(blue+offset);
                         }
+                    }
+                    if(grade!=null){
+                        int mapped=grade.map(r,g,blue);
+                        r=mapped>>16;g=mapped>>8&255;blue=mapped&255;
                     }
                     data[i]=(v&0xff000000)|(r<<16)|(g<<8)|blue;
                 }

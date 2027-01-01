@@ -97,7 +97,7 @@ final class PresetPanel {
         FrameLayout box=new FrameLayout(e);
         box.setPadding(e.dp(20),e.dp(6),e.dp(20),0);box.addView(input);
         AlertDialog dialog=new AlertDialog.Builder(e).setTitle("保存预设")
-            .setMessage("保存调色、滤镜、曲线和人像。可在拍摄页选择此预设自动修图。")
+            .setMessage("保存调色、分色、分级、滤镜、曲线和人像。可在拍摄页选择此预设自动修图。")
             .setView(box).setPositiveButton("保存",null).setNegativeButton("取消",null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             String name=input.getText().toString().trim();

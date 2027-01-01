@@ -30,6 +30,44 @@ final class Recipe {
     }
     int[] tune=new int[ADJUST.length];
     Curves curves=new Curves();
+    // Per-band HSL (hue/saturation/luminance, -100..100) and four grading wheels (hue 0..360,
+    // saturation 0..100, luminance -100..100). Blend and balance shape the tonal masks.
+    static final int HSL_BANDS=8, GRADE_WHEELS=4, GRADE_H=0, GRADE_S=1, GRADE_L=2;
+    static final String[] HSL_NAMES={"红","橙","黄","绿","青","蓝","紫","洋红"};
+    static final String[] GRADE_NAMES={"阴影","中间调","高光","全局"};
+    static final int STATE_SIZE=ADJUST.length+HSL_BANDS*3+GRADE_WHEELS*3+2;
+    int[] hsl=new int[HSL_BANDS*3];
+    int[] grade=new int[GRADE_WHEELS*3];
+    int blend=50,balance=0;
+    boolean hslEdited(){
+        for(int value:hsl)if(value!=0)return true;
+        return false;
+    }
+    boolean gradeEdited(){
+        for(int i=0;i<GRADE_WHEELS;i++)if(grade[i*3+1]!=0 || grade[i*3+2]!=0)return true;
+        return false;
+    }
+    boolean advancedEdited(){return hslEdited() || gradeEdited();}
+    boolean hasTone(){
+        for(int value:tune)if(value!=0)return true;
+        return curves.edited() || advancedEdited();
+    }
+    /** Live undo snapshots cover every color field edited by the sliders, not only tune. */
+    int[] colorState(){
+        int[] state=new int[STATE_SIZE];
+        System.arraycopy(tune,0,state,0,tune.length);
+        System.arraycopy(hsl,0,state,tune.length,hsl.length);
+        System.arraycopy(grade,0,state,tune.length+hsl.length,grade.length);
+        state[STATE_SIZE-2]=blend;state[STATE_SIZE-1]=balance;
+        return state;
+    }
+    void applyColorState(int[] state){
+        if(state==null || state.length!=STATE_SIZE)return;
+        System.arraycopy(state,0,tune,0,tune.length);
+        System.arraycopy(state,tune.length,hsl,0,hsl.length);
+        System.arraycopy(state,tune.length+hsl.length,grade,0,grade.length);
+        blend=state[STATE_SIZE-2];balance=state[STATE_SIZE-1];
+    }
     int turns, ratio;
     float angle;
     RectF crop=new RectF(0,0,1,1);
@@ -68,6 +106,10 @@ final class Recipe {
         filterFrom(other);
         tune=other.tune.clone();
         curves=new Curves(other.curves);
+        hsl=other.hsl.clone();
+        grade=other.grade.clone();
+        blend=other.blend;
+        balance=other.balance;
     }
     void style(Recipe other) {
         colorFrom(other);
@@ -137,7 +179,9 @@ final class Recipe {
     }
     boolean sameColor(Recipe other) {
         return sameFilter(other) &&
-                java.util.Arrays.equals(tune,other.tune) && curves.same(other.curves);
+                java.util.Arrays.equals(tune,other.tune) && curves.same(other.curves) &&
+                java.util.Arrays.equals(hsl,other.hsl) && java.util.Arrays.equals(grade,other.grade) &&
+                blend==other.blend && balance==other.balance;
     }
     boolean same(Recipe other) {
         return sameColor(other) &&
@@ -151,7 +195,7 @@ final class Recipe {
     boolean colorChanged() {
         if(filterEdited()) return true;
         for(int v:tune) if(v!=0) return true;
-        return curves.edited();
+        return curves.edited() || advancedEdited();
     }
     boolean edited() {
         return colorChanged() || mark || turns!=0 || angle!=0 || !crop.equals(new RectF(0,0,1,1)) || faceEdited();
@@ -192,6 +236,9 @@ final class Recipe {
         state.putString("lut",lut);
         state.putIntArray("tune",tune);
         curves.save(state);
+        state.putIntArray("hsl",hsl.clone());
+        state.putIntArray("grade",grade.clone());
+        state.putIntArray("gradeMix",new int[]{blend,balance});
         state.putFloatArray("frame",new float[]{angle,wx,wy});
         state.putParcelable("crop",new RectF(crop));
         state.putString("logo",logo);
@@ -215,6 +262,15 @@ final class Recipe {
             tune[SATURATION]=saved[5];
         } else tune=saved;
         curves=new Curves(state);
+        int[] savedHsl=state.getIntArray("hsl");
+        if(savedHsl!=null && savedHsl.length==hsl.length)hsl=savedHsl;
+        int[] savedGrade=state.getIntArray("grade");
+        if(savedGrade!=null && savedGrade.length==grade.length)grade=savedGrade;
+        int[] savedMix=state.getIntArray("gradeMix");
+        if(savedMix!=null && savedMix.length==2){
+            blend=Math.max(0,Math.min(100,savedMix[0]));
+            balance=Math.max(-100,Math.min(100,savedMix[1]));
+        }
         float[] frame=state.getFloatArray("frame");
         angle=frame[0];wx=frame[1];wy=frame[2];
         crop=state.getParcelable("crop");

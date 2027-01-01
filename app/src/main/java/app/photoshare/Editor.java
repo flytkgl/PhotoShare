@@ -130,7 +130,7 @@ public final class Editor extends Activity {
                         shot.initial=new Recipe(shot.settings);
                     }
                     shot.committed=new Recipe(shot.settings);
-                    if(history.baseline()!=null && shot.identity.equals(focus))shot.committed.tune=history.baseline().clone();
+                    if(history.baseline()!=null && shot.identity.equals(focus))shot.committed.applyColorState(history.baseline());
                     if(removed.contains(shot.identity)){omitted.add(shot);continue;}
                     if(shot.identity.equals(focus))selected=available.size();
                     available.add(shot);
@@ -271,6 +271,8 @@ public final class Editor extends Activity {
             history.restoreBaseline(saved.getIntArray("baseline"));
             colorPanel.lastLight=saved.getInt("lastLight",Recipe.EXPOSURE);
             colorPanel.lastColor=saved.getInt("lastColor",Recipe.TEMPERATURE);
+            colorPanel.lastHsl=saved.getInt("lastHsl",0);
+            colorPanel.lastGrade=saved.getInt("lastGrade",0);
             colorPanel.toolScroll[colorPanel.group]=saved.getInt("toolScroll");
             if(!saved.containsKey("toolGroup") && tab==COLOR && saved.getInt("colorGroup")==1)tab=FILTERS;
             if(tab==CURVE && saved.containsKey("initialCurves"))
@@ -278,8 +280,10 @@ public final class Editor extends Activity {
             curveChannel=saved.getInt("curveChannel");
             portraitPanel.faceGroup=saved.getInt("faceGroup",0);
             if(portraitPanel.faceGroup<0 || portraitPanel.faceGroup>=PortraitPanel.GROUPS.length)portraitPanel.faceGroup=0;
+            colorPanel.adjust=saved.getInt("adjustment");
+            colorPanel.band=saved.getInt("hslBand",0);
+            colorPanel.wheel=saved.getInt("gradeWheel",0);
             if(saved.containsKey("adjustment")) {
-                colorPanel.adjust=saved.getInt("adjustment");
                 reelOpen=saved.getBoolean("reelOpen");
                 panelOpen=saved.getBoolean("panelOpen",true);
             } else {
@@ -302,6 +306,10 @@ public final class Editor extends Activity {
         out.putIntArray("baseline",history.baseline());
         out.putInt("lastLight",colorPanel.lastLight);
         out.putInt("lastColor",colorPanel.lastColor);
+        out.putInt("lastHsl",colorPanel.lastHsl);
+        out.putInt("lastGrade",colorPanel.lastGrade);
+        out.putInt("hslBand",colorPanel.band);
+        out.putInt("gradeWheel",colorPanel.wheel);
         out.putInt("toolScroll",colorPanel.toolBarScroll());
         if(savedCurves!=null) {
             Bundle first=new Bundle();
@@ -590,7 +598,7 @@ public final class Editor extends Activity {
             TextView cancel=label("×",25,TEXT,false);
             action(cancel,"取消当前照片的本次调整",()->colorPanel.finishTool(false));
             nav.addView(cancel,lp(60,-1));
-            nav.addView(label(colorPanel.group==LIGHT?"光影":"色彩",15,TEXT,true),weight(-1));
+            nav.addView(label(colorPanel.groupName(),15,TEXT,true),weight(-1));
             TextView accept=label("✓",23,ACCENT,true);
             action(accept,"确认当前照片的调整",()->colorPanel.finishTool(true));
             nav.addView(accept,lp(60,-1));
@@ -641,7 +649,7 @@ public final class Editor extends Activity {
         boolean shortScreen=height>0 && height<dp(540);
         int panelHeight=dp(tab==PRESETS?100:filtering()?(shortScreen?108:127):
                 tab==MARK?(shortScreen?148:158):tab==PORTRAIT?portraitPanel.panelHeight(shortScreen):
-                tab!=COLOR?104:!adjusting()?76:colorPanel.whiteBalance()?142:96);
+                tab!=COLOR?104:!adjusting()?76:colorPanel.panelHeight());
         if(controls.getLayoutParams().height!=panelHeight){
             controls.getLayoutParams().height=panelHeight;
             controls.requestLayout();
@@ -954,8 +962,7 @@ public final class Editor extends Activity {
         });
     }
     private boolean hasTone(Recipe p){
-        for(int value:p.tune)if(value!=0)return true;
-        return p.curves.edited();
+        return p.hasTone();
     }
     void beginDraft(){
         history.begin(current());

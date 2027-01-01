@@ -125,6 +125,15 @@ final class Glyph extends View {
                 c.drawPath(drop,p);
                 c.drawArc(8,10,16,18,0,90,false,p);
                 break;
+            case 23:
+                c.drawCircle(7,8,4.2f,p);
+                c.drawCircle(17,8,4.2f,p);
+                c.drawCircle(12,16.5f,4.2f,p);
+                p.setStyle(Paint.Style.FILL);
+                c.drawCircle(7,8,1.3f,p);
+                c.drawCircle(17,8,1.3f,p);
+                c.drawCircle(12,16.5f,1.3f,p);
+                break;
             case 10:
                 c.drawRoundRect(2,4,22,20,3,3,p);
                 c.drawCircle(15.8f,9,1.6f,p);

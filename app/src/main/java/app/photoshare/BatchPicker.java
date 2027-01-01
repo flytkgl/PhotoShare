@@ -302,6 +302,8 @@ final class BatchPicker extends Dialog {
             refreshGroup.run();
         }
         list.addView(check(p.curves.edited()?"曲线":"曲线   ·  归零",fields.curves,on->fields.curves=on));
+        list.addView(check(p.hslEdited()?"分色":"分色   ·  归零",fields.hsl,on->fields.hsl=on));
+        list.addView(check(p.gradeEdited()?"分级":"分级   ·  归零",fields.grading,on->fields.grading=on));
         list.addView(check(p.mark?"水印   "+editor.watermarkName(p):"水印   ·  未启用",
                 fields.watermark,on->fields.watermark=on));
         ScrollView scroll=new ScrollView(editor);

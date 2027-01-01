@@ -94,8 +94,23 @@ final class ColorPresets {
             data.put("tune",new JSONArray(p.tune));
             for(int ch=0;ch<Curves.NAMES.length;ch++)
                 data.put("curve"+ch,new JSONArray(p.curves.points(ch)));
+            data.put("hsl",new JSONArray(p.hsl));
+            data.put("grade",new JSONArray(p.grade));
+            data.put("gradeMix",new JSONArray(new int[]{p.blend,p.balance}));
             data.put("face",new JSONArray(p.face));
         return data;
+    }
+    private static int[] intValues(JSONArray values,int count) throws JSONException {
+        if(values.length()!=count)throw new JSONException("int array size");
+        int[] result=new int[count];
+        for(int i=0;i<count;i++){
+            Object value=values.get(i);
+            if(!(value instanceof Number))throw new JSONException("int array value");
+            double n=((Number)value).doubleValue();
+            if(n!=(int)n)throw new JSONException("int array value");
+            result[i]=(int)n;
+        }
+        return result;
     }
     private static int[] portraitValues(JSONArray values,int count) throws JSONException {
         if(values.length()!=count)throw new JSONException("portrait size");
@@ -151,6 +166,28 @@ final class ColorPresets {
                     throw new JSONException("curve point");
             }
             p.curves.set(i,xy);
+        }
+        if(data.has("hsl")){
+            int[] values=intValues(data.getJSONArray("hsl"),p.hsl.length);
+            for(int n:values)if(n<-100 || n>100)throw new JSONException("color band");
+            p.hsl=values;
+        }
+        if(data.has("grade")){
+            int[] values=intValues(data.getJSONArray("grade"),p.grade.length);
+            for(int j=0;j<values.length;j++){
+                boolean hue=j%3==Recipe.GRADE_H, sat=j%3==Recipe.GRADE_S;
+                if(hue && (values[j]<0 || values[j]>360))throw new JSONException("grade wheel");
+                if(sat && (values[j]<0 || values[j]>100))throw new JSONException("grade wheel");
+                if(!hue && !sat && (values[j]<-100 || values[j]>100))throw new JSONException("grade wheel");
+            }
+            p.grade=values;
+        }
+        if(data.has("gradeMix")){
+            int[] values=intValues(data.getJSONArray("gradeMix"),2);
+            if(values[0]<0 || values[0]>100 || values[1]<-100 || values[1]>100)
+                throw new JSONException("grade mix");
+            p.blend=values[0];
+            p.balance=values[1];
         }
         if(data.has("face")){
             p.face=faceValues(data.getJSONArray("face"));

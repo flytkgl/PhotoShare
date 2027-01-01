@@ -5,13 +5,15 @@ import android.graphics.*;
 import android.view.View;
 
 final class Glyph extends View {
-    private final int kind,color;
+    private final int kind;
+    private int color;
     private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
     Glyph(Context c,int icon,int tint) {
         super(c);
         kind=icon;
         color=tint;
     }
+    void tint(int value){if(color!=value){color=value;invalidate();}}
     @Override protected void onDraw(Canvas c) {
         float s=Math.min(getWidth()-getPaddingLeft()-getPaddingRight(),getHeight()-getPaddingTop()-getPaddingBottom())/24f;
         c.translate((getWidth()-24*s)/2,(getHeight()-24*s)/2);

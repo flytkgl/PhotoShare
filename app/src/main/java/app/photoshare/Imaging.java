@@ -197,22 +197,43 @@ final class Imaging {
         }
     }
 
+    // Pixel count is invariant under EXIF rotation, so bounds alone tell us whether export downscaled.
+    private boolean downsized(Uri uri,int width,int height){
+        BitmapFactory.Options bounds=new BitmapFactory.Options();
+        bounds.inJustDecodeBounds=true;
+        try(InputStream in=resolver.openInputStream(uri)){
+            if(in==null)return false;
+            BitmapFactory.decodeStream(in,null,bounds);
+            return bounds.outWidth>0 && bounds.outHeight>0
+                    && (long)bounds.outWidth*bounds.outHeight>(long)width*height;
+        }catch(IOException ignored){return false;}
+    }
+
     boolean export(Uri uri,Recipe p,Bitmap logo,Uri target) throws IOException {
         boolean transform=p.turns!=0||p.angle!=0||p.crop.width()<1||p.crop.height()<1;
-        long budget=Math.max(24L<<20,Runtime.getRuntime().maxMemory()-Math.max(72L<<20,
-                Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory())-(30L<<20));
+        long heap=Runtime.getRuntime().maxMemory();
+        long free=Math.max(0,heap-(Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory()));
         Bitmap source=null,out=null;
 
         try {
             List<Faces.Face> faces=p.faceEdited()?detectFaces(uri):null;
             boolean warp=(p.face[Recipe.SLIM]>0||p.face[Recipe.EYES]>0||p.face[Recipe.NOSE]>0||p.face[Recipe.CHIN]>0)
                     && p.targetFace(faces)!=null;
-            long maxPixels=Math.max(3000000,budget/(transform||warp?9:5));
-            source=decode(uri,32000,maxPixels,true);
+            boolean doubleBuffer=transform||warp;
+            // Camera originals reach 50MP, while Java heap is the only pool holding bitmaps.
+            // Source costs 4B/px and transforms need a second full-size buffer; keep headroom
+            // for the decoder, JPEG encoding and UI bitmaps still on the heap.
+            long usable=Math.max(0,free-(32L<<20));
+            long maxPixels=Math.min(usable/(doubleBuffer?10:6),heap/(doubleBuffer?12:8));
+            boolean roomy=heap>=384L<<20;
+            maxPixels=Math.min(maxPixels,roomy?30_000_000L:20_000_000L);
+            maxPixels=Math.max(maxPixels,1_200_000L);
+            int maxEdge=roomy?8192:heap>=256L<<20?5472:4096;
+            source=decode(uri,maxEdge,maxPixels,true);
             // Anchor and retouch in original coordinates, before rotation, crop or colour grading.
             if(faces!=null)Portrait.apply(source,p,faces,app,()->false);
             int sw=source.getWidth(),sh=source.getHeight();
-            boolean reduced=sw*(long)sh>=maxPixels-33000 || Math.max(sw,sh)>=32000;
+            boolean reduced=downsized(uri,sw,sh);
             if(transform) {
                 Recipe.Frame frame=new Recipe.Frame(p,sw,sh);
                 int w=Math.max(1,Math.round(frame.rect.width())),h=Math.max(1,Math.round(frame.rect.height()));

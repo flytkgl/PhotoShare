@@ -337,6 +337,7 @@ public final class Editor extends Activity {
         batch.dismissPicker();
         renderer.cancel();
         selection++;
+        renderer.release();
         ui.removeCallbacksAndMessages(null);
         small.shutdownNow();
         worker.shutdownNow();

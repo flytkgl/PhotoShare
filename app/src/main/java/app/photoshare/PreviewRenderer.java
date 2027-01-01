@@ -35,6 +35,17 @@ final class PreviewRenderer {
     /** Cancels in-flight renders when leaving the screen. */
     void cancel(){request++;}
 
+    /** Hands editor bitmaps back before the background export allocates full-size buffers. */
+    void release(){
+        request++;
+        Bitmap[] all={source,graded,base,pendingDetail};
+        for(Bitmap b:all)if(b!=null)b.recycle();
+        source=graded=base=pendingDetail=null;
+        for(Bitmap b:looks)if(b!=null)b.recycle();
+        looks.clear();
+        sourceSide=0;
+    }
+
     void load(Shot shot,int target,int id){
         e.worker.execute(()->{
             if(e.selection!=id)return;

@@ -20,7 +20,7 @@ import java.util.function.IntSupplier;
 final class ColorPanel {
     static final int HSL=4,GRADE=5;
     private static final int[] BAND_HUES={0,30,60,120,180,240,270,300};
-    private static final int ROW_H=42, DIM=0xff4a5060;
+    private static final int ROW_H=42;
     private static final int SIGNED=0,PLAIN=1,DEGREE_SIGNED=2,DEGREE_PLAIN=3,EXPOSURE=4;
     private static final String[] HSL_NAMES={"色相","饱和","明度"};
     private static final String[] HSL_TIPS={"旋转该色段的色相","提高或降低该色段的饱和度","压暗或提亮该色段的明度"};
@@ -345,7 +345,7 @@ final class ColorPanel {
             bar.setSplitTrack(false);
             bar.setContentDescription(what);
             value=e.label("",narrow?12:13,Editor.ACCENT,true);
-            reset=new Glyph(e,5,DIM);
+            reset=new Glyph(e,5,Editor.DIM);
             int pad=narrow?5:6;
             reset.setPadding(e.dp(pad),e.dp(pad),e.dp(pad),e.dp(pad));
             line.addView(name,e.lp(nameW,ROW_H));
@@ -389,7 +389,7 @@ final class ColorPanel {
             int v=Math.max(bar.getMin(),Math.min(bar.getMax(),get.getAsInt()));
             if(bar.getProgress()!=v)bar.setProgress(v);
             value.setText(format(v,style));
-            reset.tint(v!=neutral?Editor.ACCENT:DIM);
+            reset.tint(v!=neutral?Editor.ACCENT:Editor.DIM);
             value.setTextColor(v!=neutral?Editor.ACCENT:Editor.SOFT);
         }
     }

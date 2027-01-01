@@ -15,7 +15,7 @@ import java.util.concurrent.*;
 
 public final class Editor extends Activity {
     static final int PAPER=0xff171a20,BG=0xff0c0e11,TEXT=0xfff1f3f6,SOFT=0xffa3aab6,
-            ACCENT=0xff95efd0,FADED=0xff203933,LINE=0xff30343b;
+            ACCENT=0xff95efd0,FADED=0xff203933,LINE=0xff30343b,DIM=0xff4a5060;
     static final int LOGO=11,IMPORT_LUT=12;
     static final int PRESETS=0,COLOR=1,CROP=2,MARK=3,CURVE=4;
     private static final int FILTERS=5;
@@ -1066,8 +1066,7 @@ public final class Editor extends Activity {
         slider.setSplitTrack(false);
         row.addView(sliderLabel,lp(k==Recipe.VIBRANCE?76:60,40));
         row.addView(slider,weight(mark>=0?40:46));
-        row.addView(sliderValue,lp(51,40));
-        gap(row,9);
+        row.addView(sliderValue,lp(47,40));
         controls.addView(row,lp(-1,mark>=0?40:46));
         int low=0,high=100,val;
         String what;
@@ -1081,25 +1080,40 @@ public final class Editor extends Activity {
             val=p.tune[k];
         }
         else {what="拉直";low=-150;high=150;val=Math.round(p.angle*10);}
+        int neutral=mark==0?80:mark==1?24:filtering()?(!p.lut.isEmpty()||p.look==6?100:75):0;
         sliderLabel.setText(what);
         slider.setMin(low);slider.setMax(high);slider.setProgress(val);
         slider.setContentDescription(what);
         if(adjusting()) sliderLabel.setTooltipText(Recipe.TIPS[k]);
         sliderValue.setText(valueLabel(k,val));
-        slider.setEnabled((!filtering() || p.hasFilter()) && (mark<0 || (p.mark && !p.logo.isEmpty())));
-        slider.setAlpha(slider.isEnabled()?1:.37f);
-        action(sliderValue,"复位"+what,()->{
-            if(!slider.isEnabled())return;
-            int reset=mark==0?80:mark==1?24:filtering()?(p.lut.isEmpty()?75:100):0;
-            slider.setProgress(reset);
-            setParameter(p,k,reset,false,sliderValue,mark);
+        final boolean enabled=(!filtering() || p.hasFilter()) && (mark<0 || (p.mark && !p.logo.isEmpty()));
+        slider.setEnabled(enabled);
+        slider.setAlpha(enabled?1:.37f);
+        Glyph reset=new Glyph(this,5,DIM);
+        reset.setPadding(dp(6),dp(6),dp(6),dp(6));
+        reset.setEnabled(enabled);
+        gap(row,3);
+        row.addView(reset,lp(30,30));
+        gap(row,6);
+        Runnable syncReset=()->{
+            boolean active=enabled && slider.getProgress()!=neutral;
+            reset.tint(active?ACCENT:DIM);
+            sliderValue.setTextColor(active?ACCENT:SOFT);
+        };
+        action(reset,"复位"+what,()->{
+            if(!enabled || slider.getProgress()==neutral)return;
+            slider.setProgress(neutral);
+            setParameter(p,k,neutral,false,sliderValue,mark);
+            syncReset.run();
             changed();
         });
+        syncReset.run();
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             private boolean tracking;
             @Override public void onProgressChanged(SeekBar s,int i,boolean user) {
                 if(!user||current()!=p)return;
                 setParameter(p,k,i,tracking,sliderValue,mark);
+                syncReset.run();
                 if(!tracking)changed();
             }
             @Override public void onStartTrackingTouch(SeekBar s){tracking=true;}

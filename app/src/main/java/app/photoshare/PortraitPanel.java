@@ -162,8 +162,13 @@ final class PortraitPanel {
         SeekBar slider=sliderBar();
         row.addView(name,e.lp(64,40));
         row.addView(slider,e.weight(40));
-        row.addView(value,e.lp(51,40));
-        e.gap(row,9);
+        row.addView(value,e.lp(47,40));
+        Glyph reset=new Glyph(e,5,Editor.DIM);
+        reset.setPadding(e.dp(6),e.dp(6),e.dp(6),e.dp(6));
+        reset.setEnabled(enabled);
+        e.gap(row,3);
+        row.addView(reset,e.lp(30,30));
+        e.gap(row,6);
         sliders.addView(row,e.lp(-1,40));
         e.availability(slider,enabled);
         slider.setMax(100);
@@ -171,19 +176,27 @@ final class PortraitPanel {
         slider.setContentDescription(Recipe.FACE_NAMES[slot]);
         name.setTooltipText(Recipe.FACE_TIPS[slot]);
         value.setText(p.face[slot]+"%");
-        e.action(value,"复位"+Recipe.FACE_NAMES[slot],()->{
-            if(p.face[slot]==0)return;
+        Runnable syncReset=()->{
+            boolean active=enabled && p.face[slot]!=0;
+            reset.tint(active?ACCENT:Editor.DIM);
+            value.setTextColor(active?ACCENT:SOFT);
+        };
+        e.action(reset,"复位"+Recipe.FACE_NAMES[slot],()->{
+            if(!enabled || p.face[slot]==0)return;
             p.face[slot]=0;
             slider.setProgress(0);
             value.setText("0%");
+            syncReset.run();
             e.renderer.render(false);e.changed();
         });
+        syncReset.run();
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             private boolean tracking;
             @Override public void onProgressChanged(SeekBar s,int i,boolean user){
                 if(!user||e.current()!=p)return;
                 p.face[slot]=i;
                 value.setText(i+"%");
+                syncReset.run();
                 e.renderer.render(tracking);
                 if(!tracking)e.changed();
             }

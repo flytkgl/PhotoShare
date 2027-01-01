@@ -78,14 +78,19 @@ final class Curves {
     static final class Map {
         final int[] red,green,blue,light;
         Map(Curves curves) {
-            int[] rgb=table(curves.points(RGB));
-            red=table(curves.points(RED));
-            green=table(curves.points(GREEN));
-            blue=table(curves.points(BLUE));
+            int[] master=table(curves.points(RGB));
+            int[] redCurve=table(curves.points(RED));
+            int[] greenCurve=table(curves.points(GREEN));
+            int[] blueCurve=table(curves.points(BLUE));
+            // The RGB curve feeds the per-channel curves, so compose into fresh tables:
+            // reading back from a table already being overwritten re-applies the master
+            // curve to its own output and collapses darkening curves to black.
+            red=new int[256];green=new int[256];blue=new int[256];
             for(int i=0;i<256;i++){
-                red[i]=red[rgb[i]];
-                green[i]=green[rgb[i]];
-                blue[i]=blue[rgb[i]];
+                int masterValue=master[i];
+                red[i]=redCurve[masterValue];
+                green[i]=greenCurve[masterValue];
+                blue[i]=blueCurve[masterValue];
             }
             light=curves.edited(LUMA)?table(curves.points(LUMA)):null;
         }

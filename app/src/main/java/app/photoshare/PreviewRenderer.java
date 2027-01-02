@@ -126,9 +126,9 @@ final class PreviewRenderer {
         Bitmap full=pendingDetail!=null?pendingDetail:source;
         if(p.faceEdited())e.ensureFaces();
         List<Faces.Face> faceSnapshot=e.faceList();
-        // Skin-only retouching also reaches side faces without a mesh, so an empty face
-        // list must not short-circuit whitening or smoothing.
-        boolean skinOnly=p.face[Recipe.WHITEN]>0 || p.face[Recipe.SMOOTH]>0;
+        // Skin-texture sliders also reach side faces without a mesh, so an empty face list
+        // must not short-circuit whitening, smoothing, rosy, clarity or blemish removal.
+        boolean skinOnly=p.skinEdited();
         if(!p.colorChanged() && (!p.faceEdited()||(faceSnapshot.isEmpty()&&!skinOnly))) {
             showFrame(full,null);
             return;

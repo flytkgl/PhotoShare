@@ -59,7 +59,7 @@ final class PresetPanel {
             p.colorFrom(style);
             p.beautyFrom(style);
             if(style.faceEdited()&&e.session.currentShot().faces!=null&&e.faceList().isEmpty()
-                    &&style.face[Recipe.WHITEN]==0&&style.face[Recipe.SMOOTH]==0)
+                    &&style.featuresEdited())
                 e.showNotice("未检测到正脸，五官调整已跳过");
             e.panel();e.renderer.render(false);e.changed();
         });

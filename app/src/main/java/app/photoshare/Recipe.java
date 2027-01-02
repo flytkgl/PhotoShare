@@ -154,6 +154,10 @@ final class Recipe {
         for(int k=SLIM;k<FACE_COUNT;k++)if(k!=BLEMISH && face[k]!=0)return true;
         return false;
     }
+    /** Skin-texture sliders: they read facial skin from segmentation, so side faces get them too. */
+    boolean skinEdited(){
+        return face[SMOOTH]>0||face[WHITEN]>0||face[ROSY]>0||face[CLARITY]>0||face[BLEMISH]>0;
+    }
     static int[] fromLegacyPortrait(int[] old){
         int[] face=new int[FACE_COUNT];
         face[SMOOTH]=old[0];face[WHITEN]=old[1];face[ROSY]=old[2];face[BRIGHT]=old[3];

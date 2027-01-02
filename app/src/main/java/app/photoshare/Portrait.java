@@ -52,7 +52,7 @@ final class Portrait {
     static void apply(Bitmap b,Recipe p,List<Faces.Face> faces,Context ctx,BooleanSupplier stop){
         BodySkin.Mask body=null;
         if(ctx!=null && b!=null && p!=null && !b.isRecycled() && p.faceEdited()
-                && (p.face[Recipe.WHITEN]>0 || p.face[Recipe.SMOOTH]>0)){
+                && p.skinEdited()){
             try{body=BodySkin.get().mask(ctx,b,stop);}
             catch(IOException|RuntimeException|LinkageError unavailable){
                 // Face whitening and smoothing still stand if body segmentation is unavailable.
@@ -75,14 +75,16 @@ final class Portrait {
         // Faces turned too far for a reliable mesh (and any face the detector missed) are
         // covered by the segmentation skin classes. meshCover marks the cells the mesh pass
         // already owns so the side passes never double-process them.
-        float[] meshCover=body!=null && (amount[Recipe.WHITEN]>0 || amount[Recipe.SMOOTH]>0)
+        float[] meshCover=body!=null && (amount[Recipe.WHITEN]>0 || amount[Recipe.SMOOTH]>0
+                || amount[Recipe.ROSY]>0 || amount[Recipe.CLARITY]>0 || amount[Recipe.BLEMISH]>0)
                 ?meshCoverage(faces,w,h,bf,bgw,bgh):null;
         if(faces!=null && (amount[Recipe.WHITEN]>0 || amount[Recipe.SMOOTH]>0 || amount[Recipe.ROSY]>0
                 || amount[Recipe.CLARITY]>0 || amount[Recipe.BLEMISH]>0))
             for(Faces.Face f:faces)skin(b,amount,f,body,whiteFoot,stop);
-        // Side faces (profile or turned past the mesh limit): only the skin sliders reach them.
-        if(amount[Recipe.SMOOTH]>0 && body!=null && meshCover!=null)
-            sideSmooth(b,amount[Recipe.SMOOTH]/100f,body,meshCover,bf,bgw,bgh,stop);
+        // Side faces (profile or turned past the mesh limit): the skin-texture sliders reach them
+        // through the segmentation mask. Whitening is handled below by bodyWhiten.
+        if(body!=null && meshCover!=null)
+            sideSkin(b,amount,body,meshCover,bf,bgw,bgh,stop);
         // Body skin (neck, arms, hands) takes the same whitening so skin tone stays consistent
         // with the face; it runs after the face pass and steps aside where the face pass
         // actually whitened (see bodyWhiten). Face-skin outside the mesh-covered faces joins it.
@@ -793,14 +795,19 @@ final class Portrait {
         return cover;
     }
 
-    // ---- side-face skin smoothing -----------------------------------------------------------
+    // ---- side-face skin retouching ---------------------------------------------------------
 
-    // Gentle masked smoothing for faces without a usable mesh. It reads the segmentation's
-    // face-skin class outside meshCover, ignores tiny stray blobs, and keeps to the local skin
-    // tone with the same luma gate the whitening uses so visible eyes, brows and lips stay sharp.
-    private static void sideSmooth(Bitmap b,float amount,BodySkin.Mask seg,float[] meshCover,
-                                   int factor,int gw,int gh,BooleanSupplier stop){
-        if(amount<=0 || seg==null)return;
+    // Skin-texture sliders (smooth, rosy, clarity, blemish) for faces without a usable mesh.
+    // The segmentation's face-skin class outside meshCover decides where to work, tiny stray
+    // blobs are ignored, and the same local-tone luma gate the mesh pass uses keeps visible
+    // eyes, brows and lips from being tinted, speckled away or sharpened as skin. Whitening is
+    // handled separately by bodyWhiten.
+    private static void sideSkin(Bitmap b,int[] amount,BodySkin.Mask seg,float[] meshCover,
+                                 int factor,int gw,int gh,BooleanSupplier stop){
+        if(seg==null)return;
+        float smooth=amount[Recipe.SMOOTH]/100f,rosy=amount[Recipe.ROSY]/100f;
+        float clarity=amount[Recipe.CLARITY]/100f,blemish=amount[Recipe.BLEMISH]/100f;
+        if(smooth<=0f && rosy<=0f && clarity<=0f && blemish<=0f)return;
         check(stop);
         int w=b.getWidth(),h=b.getHeight(),cells=gw*gh;
         float[] weight=new float[cells];
@@ -815,9 +822,22 @@ final class Portrait {
             }
         }
         dropSmallBlobs(weight,gw,gh);
-        boolean any=false;
-        for(float v:weight)if(v>0){any=true;break;}
-        if(!any)return;
+        float blobArea=0f,blobX=0f,blobY=0f;
+        for(int gy=0;gy<gh;gy++){
+            int base=gy*gw;
+            for(int gx=0;gx<gw;gx++){
+                float v=weight[base+gx];
+                if(v<=0f)continue;
+                blobArea+=v;blobX+=(gx+.5f)*v;blobY+=(gy+.5f)*v;
+            }
+        }
+        if(blobArea<=0f)return;
+        blobX/=blobArea;blobY/=blobArea;
+        // A profile has no mesh landmarks to place the cheek circles on, so the blush is centred
+        // on the visible face blob, slightly below its middle where the cheek sits. The radius
+        // stays well inside the blob so nose and forehead only get the faint base tint.
+        float blobR=Math.max(3f,(float)Math.sqrt(blobArea/Math.PI));
+        float cheekX=blobX,cheekY=blobY+blobR*.10f,cheekR=Math.max(2f,blobR*.42f),invCheek=1f/(cheekR*cheekR);
         float[] red=new float[cells],green=new float[cells],blue=new float[cells];
         int[] count=new int[cells];
         int stride=Math.max(1,factor/2);
@@ -890,15 +910,56 @@ final class Portrait {
                     if(rl<8f)continue;
                     float low=clamp01((srcLuma-.55f*rl)/Math.max(6f,.30f*rl));
                     float high=clamp01((1.55f*rl-srcLuma)/Math.max(6f,.18f*rl));
-                    float k=amount*sw*Math.min(low,high);
-                    if(k<=.002f)continue;
                     float rr=refR[i00]*wa+refR[i01]*wb+refR[i10]*wc+refR[i11]*wd;
                     float rg=refG[i00]*wa+refG[i01]*wb+refG[i10]*wc+refG[i11]*wd;
                     float rb=refB[i00]*wa+refB[i01]*wb+refB[i10]*wc+refB[i11]*wd;
+                    // Chroma similarity to the local skin tone, like the mesh pass uses: lips,
+                    // lashes and eyes have a different hue and stay out of every slider.
+                    float pr=r-g,pb=g-bl,dr=pr-(rr-rg),db=pb-(rg-rb);
+                    float sim=clamp01((2600f-dr*dr-db*db)/2200f);
+                    float gate=Math.min(low,high)*sim;
                     float diff=srcLuma-luma(rr,rg,rb);
-                    float alpha=k*.55f/(1f+diff*diff/500f);
-                    if(diff>0f)alpha*=.4f;
-                    r+=(rr-r)*alpha;g+=(rg-g)*alpha;bl+=(rb-bl)*alpha;
+                    boolean wrote=false;
+                    if(blemish>0f && diff<-6f){
+                        // Dark specks (acne marks, freckles) move toward the local skin tone.
+                        // `low` keeps eyes and lashes out: they are features, not blemishes.
+                        float spot=clamp01((-diff-6f)/14f);
+                        float bk=blemish*sw*low*sim*spot*.85f;
+                        if(bk>.002f){
+                            r+=(rr-r)*bk;g+=(rg-g)*bk;bl+=(rb-bl)*bk;
+                            r+=bk*7f;g+=bk*7f;bl+=bk*7f;
+                            wrote=true;
+                        }
+                    }
+                    if(smooth>0f){
+                        float k=smooth*sw*gate;
+                        if(k>.002f){
+                            float alpha=k*.55f/(1f+diff*diff/500f);
+                            if(diff>0f)alpha*=.4f;
+                            r+=(rr-r)*alpha;g+=(rg-g)*alpha;bl+=(rb-bl)*alpha;
+                            wrote=true;
+                        }
+                    }
+                    if(clarity>0f){
+                        float k=clarity*sw*gate;
+                        if(k>.002f){
+                            // Soft-limited micro-contrast against the local skin tone, matching
+                            // the mesh pass so the strength slider reads the same on both paths.
+                            float hf=Math.max(-8f,Math.min(8f,diff*k*.32f));
+                            r+=hf;g+=hf;bl+=hf;
+                            wrote=true;
+                        }
+                    }
+                    if(rosy>0f){
+                        float dx=x/(float)factor-cheekX,dy=(y0+yy+.5f)/(float)factor-cheekY;
+                        float best=Math.max(0f,1f-(dx*dx+dy*dy)*invCheek);
+                        float k=rosy*sw*gate*(.15f+.85f*best);
+                        if(k>.002f){
+                            r+=k*24f;g-=k*3f;bl+=k*2f;
+                            wrote=true;
+                        }
+                    }
+                    if(!wrote)continue;
                     pixels[offset+x]=(c&0xff000000)|(clamp(Math.round(r))<<16)|(clamp(Math.round(g))<<8)|clamp(Math.round(bl));
                 }
             }

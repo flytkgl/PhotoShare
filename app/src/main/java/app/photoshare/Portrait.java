@@ -97,7 +97,6 @@ final class Portrait {
             eyes(b,target,amount[Recipe.BRIGHT]/100f,amount[Recipe.UNDEREYE]/100f,stop);
         if(amount[Recipe.TEETH]>0)teeth(b,target,amount[Recipe.TEETH]/100f,stop);
         if(amount[Recipe.LIP]>0)lips(b,target,amount[Recipe.LIP]/100f,stop);
-        if(amount[Recipe.NOSE_HL]>0)noseShade(b,target,amount[Recipe.NOSE_HL]/100f,stop);
         if(amount[Recipe.SLIM]>0 || amount[Recipe.EYES]>0 || amount[Recipe.NOSE]>0 || amount[Recipe.CHIN]>0)
             warp(b,target,amount,body,stop);
     }
@@ -1207,73 +1206,6 @@ final class Portrait {
         b.setPixels(px,0,bw,x0,y0,bw,bh);
     }
 
-    // Bright ridge down the bridge with soft shadows either side: a light contour for the nose.
-    private static void noseShade(Bitmap b,Faces.Face f,float s,BooleanSupplier stop){
-        int w=b.getWidth(), h=b.getHeight();
-        float nx0=f.x[168]*w, ny0=f.y[168]*h, nx1=f.x[4]*w, ny1=f.y[4]*h;
-        float dx=nx1-nx0, dy=ny1-ny0;
-        float len=(float)Math.hypot(dx,dy);
-        if(len<6)return;
-        float ux=dx/len, uy=dy/len, qx=-uy, qy=ux;
-        float noseW=(float)Math.hypot((f.x[NOSE_R]-f.x[NOSE_L])*w,(f.y[NOSE_R]-f.y[NOSE_L])*h);
-        if(noseW<4)return;
-        float hlR=noseW*.17f, reach=noseW*.86f;
-        // Anchor each shadow to its own alar wing. A turned head puts the wings at very
-        // different lateral distances from the bridge line, and a symmetric band then lands
-        // on the cheek on one side and inside the nose on the other.
-        float[] sideSign=new float[2], sideD=new float[2];
-        for(int i2=0;i2<2;i2++){
-            int j=i2==0?NOSE_L:NOSE_R;
-            float rx=f.x[j]*w+.5f-nx0, ry=f.y[j]*h+.5f-ny0;
-            float lat=rx*qx+ry*qy;
-            sideSign[i2]=lat>0?1f:-1f;
-            sideD[i2]=Math.min(noseW*.90f,Math.max(noseW*.30f,Math.abs(lat)));
-        }
-        int x0=Math.max(0,(int)Math.floor(Math.min(nx0,nx1)-reach));
-        int x1=Math.min(w-1,(int)Math.ceil(Math.max(nx0,nx1)+reach));
-        int y0=Math.max(0,(int)Math.floor(Math.min(ny0,ny1)-reach));
-        int y1=Math.min(h-1,(int)Math.ceil(Math.max(ny0,ny1)+reach));
-        if(x1<x0 || y1<y0)return;
-        int bw=x1-x0+1, bh=y1-y0+1;
-        int[] px=new int[bw*bh];
-        b.getPixels(px,0,bw,x0,y0,bw,bh);
-        for(int y=y0;y<=y1;y++){
-            if((y&31)==0)check(stop);
-            int row=(y-y0)*bw;
-            for(int x=x0;x<=x1;x++){
-                float rx=x+.5f-nx0, ry=y+.5f-ny0;
-                float t=(rx*ux+ry*uy)/len;
-                if(t<=-.05f || t>=1.10f)continue;
-                float lat=rx*qx+ry*qy;
-                float alat=Math.abs(lat);
-                float along=ss((t+.05f)/.12f)*ss((1.10f-t)/.18f);
-                int c=px[row+x-x0];
-                float r=c>>16&255,g=c>>8&255,bl=c&255;
-                float l=luma(r,g,bl);
-                float add=0;
-                if(alat<hlR){
-                    float q=1f-alat/hlR;
-                    add=s*along*q*q*.20f*(255f-l);
-                } else {
-                    float sgn=lat>0?1f:-1f;
-                    for(int i2=0;i2<2;i2++){
-                        if(sideSign[i2]!=sgn)continue;
-                        float d=sideD[i2];
-                        float lo=d*.42f, hi=d*1.12f;
-                        if(alat<lo || alat>hi)continue;
-                        float u=(alat-lo)/(hi-lo);
-                        float shAlong=ss((t-.10f)/.20f)*ss((1.10f-t)/.18f);
-                        float bell=(float)Math.sin(u*Math.PI);
-                        add-=s*shAlong*bell*(float)Math.sqrt(bell)*.16f*l;
-                    }
-                }
-                if(add==0)continue;
-                r+=add;g+=add;bl+=add;
-                px[row+x-x0]=(c&0xff000000)|(clamp(Math.round(r))<<16)|(clamp(Math.round(g))<<8)|clamp(Math.round(bl));
-            }
-        }
-        b.setPixels(px,0,bw,x0,y0,bw,bh);
-    }
 
     private static boolean inside(int[] poly,Faces.Face f,float px,float py,int w,int h){
         boolean in=false;

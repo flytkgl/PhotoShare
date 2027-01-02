@@ -46,14 +46,12 @@ final class ColorPresets {
         clean.face[Recipe.ROSY]=12;
         clean.face[Recipe.BLEMISH]=25;
         clean.face[Recipe.BRIGHT]=15;
-        clean.face[Recipe.NOSE_HL]=12;
         defaults.put("清透人像",clean);
         Recipe texture=new Recipe();
         texture.tune[Recipe.CONTRAST]=8;
         texture.tune[Recipe.SATURATION]=-6;
         texture.face[Recipe.SMOOTH]=15;
         texture.face[Recipe.CLARITY]=22;
-        texture.face[Recipe.NOSE_HL]=20;
         texture.face[Recipe.UNDEREYE]=18;
         texture.face[Recipe.SLIM]=14;
         texture.face[Recipe.CHIN]=12;

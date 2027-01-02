@@ -10,7 +10,8 @@ final class StyleSelection {
     private static final int[] LIGHT_KEYS={Recipe.EXPOSURE,Recipe.CONTRAST,Recipe.HIGHLIGHTS,
             Recipe.SHADOWS,Recipe.MIDTONES,Recipe.WHITES,Recipe.BLACKS};
     private static final int[] COLOR_KEYS={Recipe.TEMPERATURE,Recipe.TINT,Recipe.VIBRANCE,Recipe.SATURATION,Recipe.HUE};
-    private static final int[] PORTRAIT_KEYS=IntStream.range(0,Recipe.FACE_COUNT).toArray();
+    private static final int[] PORTRAIT_KEYS=IntStream.range(0,Recipe.FACE_COUNT)
+            .filter(k->k!=Recipe.NOSE_HL).toArray();
     static int[] parameters(int group){
         if(group==PORTRAIT)return PORTRAIT_KEYS;
         return group==LIGHT?LIGHT_KEYS:COLOR_KEYS;

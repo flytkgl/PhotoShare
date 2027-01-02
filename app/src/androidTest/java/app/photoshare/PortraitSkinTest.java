@@ -215,17 +215,6 @@ public class PortraitSkinTest {
         assertEquals(SKIN,b.getPixel(72,130));
     }
 
-    @Test public void noseShadeLiftsBridgeAndDarkensSides(){
-        Bitmap b=image();
-        Recipe p=new Recipe();
-        p.face[Recipe.NOSE_HL]=100;
-        Portrait.apply(b,p,Collections.singletonList(face(0,240)),()->false);
-        assertTrue(Color.green(b.getPixel(120,145))>Color.green(SKIN));
-        assertTrue(Color.green(b.getPixel(128,145))<Color.green(SKIN));
-        assertEquals(SKIN,b.getPixel(72,130));
-        assertEquals(SKIN,b.getPixel(45,40));
-    }
-
     @Test public void chinSlimsLowerFaceWithoutTouchingForehead(){
         Bitmap src=image();
         for(int y=198;y<=212;y++)for(int x=60;x<=72;x++)src.setPixel(x,y,0xff2060ff);

@@ -15,7 +15,7 @@ final class PortraitPanel {
     static final String[] GROUPS={"肤质","五官","轮廓"};
     static final int[][] GROUP_ITEMS={
             {Recipe.SMOOTH,Recipe.WHITEN,Recipe.ROSY,Recipe.CLARITY,Recipe.BLEMISH},
-            {Recipe.EYES,Recipe.BRIGHT,Recipe.UNDEREYE,Recipe.TEETH,Recipe.NOSE,Recipe.NOSE_HL,Recipe.LIP},
+            {Recipe.EYES,Recipe.BRIGHT,Recipe.UNDEREYE,Recipe.TEETH,Recipe.NOSE,Recipe.LIP},
             {Recipe.SLIM,Recipe.CHIN}};
 
     private final Editor e;
@@ -119,16 +119,6 @@ final class PortraitPanel {
             e.gap(tabs,7);
         }
         tabs.addView(new View(e),e.weight(1));
-        TextView natural=e.label("一键自然",13,ACCENT,true);
-        e.action(natural,"调整磨皮、美白、红润和亮眼",()->{
-            p.face[Recipe.SMOOTH]=38;
-            p.face[Recipe.WHITEN]=24;
-            p.face[Recipe.ROSY]=18;
-            if(selected>=0)p.face[Recipe.BRIGHT]=25;
-            e.panel();e.renderer.render(false);e.changed();
-        });
-        e.availability(natural,e.renderer.source!=null);
-        tabs.addView(natural,e.lp(78,40));
         resetButton=e.label("归零",13,TEXT,false);
         e.action(resetButton,"清除全部人像调整",()->{
             Arrays.fill(p.face,0);

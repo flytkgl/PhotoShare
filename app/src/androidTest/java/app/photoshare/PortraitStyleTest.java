@@ -24,7 +24,7 @@ public class PortraitStyleTest {
         reference.face[Recipe.SMOOTH]=65;
         reference.face[Recipe.BRIGHT]=50;
         StyleSelection fields=new StyleSelection(reference);
-        assertEquals(Recipe.FACE_COUNT,StyleSelection.parameters(StyleSelection.PORTRAIT).length);
+        assertEquals(Recipe.FACE_COUNT-1,StyleSelection.parameters(StyleSelection.PORTRAIT).length);
         assertEquals(2,fields.count(StyleSelection.PORTRAIT));
         assertTrue(fields.portrait[Recipe.SMOOTH]);
         assertTrue(fields.portrait[Recipe.BRIGHT]);

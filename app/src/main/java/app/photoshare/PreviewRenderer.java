@@ -137,7 +137,7 @@ final class PreviewRenderer {
             Bitmap result=null;
             try{
                 result=input.copy(Bitmap.Config.ARGB_8888,true);
-                e.imaging.adjust(result,copy,faceSnapshot,()->seq!=request);
+                e.imaging.adjust(result,copy,faceSnapshot,()->seq!=request,fast);
                 Bitmap ready=result;
                 e.ui.post(()->{
                     if(seq!=request){ ready.recycle();return; }

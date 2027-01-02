@@ -803,7 +803,9 @@ public final class Editor extends Activity {
         if(session.shots.get(pos).thumb!=null)renderer.filterTiles(session.shots.get(pos));
         if(!filtering() || renderer.looks().isEmpty())panel();
         Shot shot=session.shots.get(pos);
-        int target=Math.max(1500,Math.min(2400,Math.max(root.getWidth(),root.getHeight())));
+        int span=Math.max(preview.getWidth(),preview.getHeight());
+        if(span<=0)span=Math.max(root.getWidth(),root.getHeight());
+        int target=Math.max(1200,Math.min(1600,span));
         renderer.load(shot,target,id);
     }
     void detail(float z){renderer.detail(z);}

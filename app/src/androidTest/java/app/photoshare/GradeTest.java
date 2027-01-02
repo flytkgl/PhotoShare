@@ -217,4 +217,68 @@ public class GradeTest {
         assertEquals(table.map(128,128,128),bitmap.getPixel(1,0)&0xffffff);
         assertEquals(table.map(0,0,255),bitmap.getPixel(2,0)&0xffffff);
     }
+
+    @Test public void fastTonePipelineUsesCoarseTable(){
+        Recipe p=new Recipe();
+        p.grade[3*3+1]=80;
+        p.hsl[2]=-60;
+        Bitmap bitmap=Bitmap.createBitmap(2,1,Bitmap.Config.ARGB_8888);
+        bitmap.setPixel(0,0,0xff2060a0);
+        bitmap.setPixel(1,0,0xffc08040);
+        new Imaging.Tone(p,null,true).apply(bitmap,()->false);
+        Grade.Table coarse=Grade.bake(p,Grade.FAST_SIZE);
+        assertEquals(coarse.map(0x20,0x60,0xa0),bitmap.getPixel(0,0)&0xffffff);
+        assertEquals(coarse.map(0xc0,0x80,0x40),bitmap.getPixel(1,0)&0xffffff);
+        assertNotSame(Grade.bake(p),coarse);
+    }
+
+    @Test public void coarseTableTracksFullTableWithinTolerance(){
+        Recipe p=new Recipe();
+        p.hsl[0]=70;p.hsl[4]=-45;p.hsl[8]=35;p.hsl[17]=-60;p.hsl[21]=50;
+        p.grade[0]=200;p.grade[1]=85;p.grade[2]=-30;
+        p.grade[3*3+0]=40;p.grade[3*3+1]=60;p.grade[3*3+2]=25;
+        p.grade[4+3]=280;p.grade[4+4]=70;p.grade[4+5]=-20;
+        p.blend=60;p.balance=-20;
+        Grade.Table full=Grade.bake(p,Grade.SIZE),coarse=Grade.bake(p,Grade.FAST_SIZE);
+        java.util.Random random=new java.util.Random(7);
+        long sum=0;
+        int max=0;
+        int n=60_000;
+        for(int i=0;i<n;i++){
+            int r=random.nextInt(256),g=random.nextInt(256),b=random.nextInt(256);
+            int a=full.map(r,g,b),c=coarse.map(r,g,b);
+            for(int shift=0;shift<=16;shift+=8){
+                int diff=Math.abs((a>>shift&255)-(c>>shift&255));
+                sum+=diff;
+                max=Math.max(max,diff);
+            }
+        }
+        double mean=sum/(n*3.0);
+        // The 17^3 grid is only shown while a gesture is moving; the 33^3 table replaces it on release.
+        assertTrue("mean coarse error "+mean,mean<1.0);
+        assertTrue("max coarse error "+max,max<=48);
+    }
+
+    @Test public void bakeReusesTableForIdenticalSettings(){
+        Recipe p=new Recipe();
+        p.grade[1]=45;
+        Grade.Table full=Grade.bake(p);
+        assertNotNull(full);
+        assertSame(full,Grade.bake(p));
+        Grade.Table coarse=Grade.bake(p,Grade.FAST_SIZE);
+        assertNotSame(full,coarse);
+        assertSame(coarse,Grade.bake(p,Grade.FAST_SIZE));
+        Grade.Table fullAgain=Grade.bake(p);
+        assertNotSame(coarse,fullAgain);
+        assertSame(fullAgain,Grade.bake(p));
+        Recipe changed=new Recipe(p);
+        changed.grade[1]=46;
+        Grade.Table altered=Grade.bake(changed);
+        assertNotSame(fullAgain,altered);
+        Recipe blend=new Recipe(p);
+        blend.blend=70;
+        Grade.Table reblended=Grade.bake(blend);
+        assertNotSame(altered,reblended);
+        assertNotSame(fullAgain,Grade.bake(p));
+    }
 }

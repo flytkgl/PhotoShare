@@ -30,18 +30,43 @@ final class Imaging {
         finally{probe.recycle();}
     }
     void adjust(Bitmap image,Recipe p,List<Faces.Face> faces,BooleanSupplier stop)throws IOException{
+        adjust(image,p,faces,stop,false);
+    }
+
+    /** {@code fast} requests a coarser grading table for transient gesture previews. */
+    void adjust(Bitmap image,Recipe p,List<Faces.Face> faces,BooleanSupplier stop,boolean fast)throws IOException{
         if(p.faceEdited())Portrait.apply(image,p,faces,app,stop);
-        if(p.colorChanged())tone(p).apply(image,stop);
+        if(p.colorChanged())tone(p,fast).apply(image,stop);
     }
 
     Tone tone(Recipe settings)throws IOException{
+        return tone(settings,false);
+    }
+
+    Tone tone(Recipe settings,boolean fast)throws IOException{
         CubeLut cube=settings.lut.isEmpty()||settings.strength==0?null:luts.load(settings.lut);
-        return new Tone(settings,cube);
+        return new Tone(settings,cube,fast);
     }
 
     Bitmap decode(Uri uri,int longSide,long pixelLimit,boolean mutable) throws IOException {
+        return decode(uri,longSide,pixelLimit,mutable,null);
+    }
+
+    /** Also reports the decoded file's original size in {@code original} when non-null. */
+    Bitmap decode(Uri uri,int longSide,long pixelLimit,boolean mutable,long[] original) throws IOException {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            return decodeModern(uri,longSide,pixelLimit,mutable);
+            return decodeModern(uri,longSide,pixelLimit,mutable,original);
+        }
+        if(original!=null){
+            BitmapFactory.Options bounds=new BitmapFactory.Options();
+            bounds.inJustDecodeBounds=true;
+            try(InputStream in=resolver.openInputStream(uri)){
+                if(in!=null){
+                    BitmapFactory.decodeStream(in,null,bounds);
+                    original[0]=bounds.outWidth;
+                    original[1]=bounds.outHeight;
+                }
+            }catch(IOException ignored){}
         }
         Bitmap decoded=AlbumMedia.decodeLegacy(resolver,uri,longSide,pixelLimit,mutable);
         if(!mutable || decoded.isMutable()&&decoded.getConfig()==Bitmap.Config.ARGB_8888)return decoded;
@@ -50,9 +75,10 @@ final class Imaging {
     }
 
     @androidx.annotation.RequiresApi(28)
-    private Bitmap decodeModern(Uri uri,int longSide,long pixelLimit,boolean mutable) throws IOException {
+    private Bitmap decodeModern(Uri uri,int longSide,long pixelLimit,boolean mutable,long[] original) throws IOException {
         return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver,uri),(decoder,info,src)->{
             int w=info.getSize().getWidth(), h=info.getSize().getHeight();
+            if(original!=null){original[0]=w;original[1]=h;}
             double f=Math.min(1,Math.min(longSide/(double)Math.max(w,h),Math.sqrt(pixelLimit/((double)w*h))));
             if(f<1) decoder.setTargetSize(Math.max(1,(int)Math.round(w*f)), Math.max(1,(int)Math.round(h*f)));
             decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
@@ -99,8 +125,11 @@ final class Imaging {
         private final Grade.Table grade;
         private final float lutAmount;
         Tone(Recipe p,CubeLut lut) {
+            this(p,lut,false);
+        }
+        Tone(Recipe p,CubeLut lut,boolean fast) {
             cube=lut;
-            grade=Grade.bake(p);
+            grade=Grade.bake(p,fast?Grade.FAST_SIZE:Grade.SIZE);
             lutAmount=p.strength*.01f;
             curves=p.curves.edited()?new Curves.Map(p.curves):null;
             // exposure, contrast, highlights, shadows, temperature, saturation, tint, black level
@@ -146,67 +175,71 @@ final class Imaging {
         }
         void apply(Bitmap b,BooleanSupplier stop) {
             int w=b.getWidth(),h=b.getHeight();
-            int[] data=new int[w*Math.min(48,h)], rt=table[0],gt=table[1],bt=table[2];
-            for(int y=0;y<h;y+=48) {
+            int band=Math.min(256,h);
+            int[] data=new int[w*band], rt=table[0],gt=table[1],bt=table[2];
+            int threads=Math.min(4,Math.max(1,Runtime.getRuntime().availableProcessors()));
+            // Only multi-megapixel exports and zoomed detail previews gain from parallel rows;
+            // on small preview buffers the fork/join hand-off costs more than it saves.
+            boolean parallel=threads>1 && (long)w*h>=8_000_000;
+            for(int y=0;y<h;y+=band) {
                 if(stop.getAsBoolean()) throw new CancellationException();
-                int n=Math.min(48,h-y);
+                int n=Math.min(band,h-y);
                 b.getPixels(data,0,w,0,y,w,n);
-                for(int i=0;i<n*w;i++){
-                    int v=data[i],r=rt[v>>16&255],g=gt[v>>8&255],blue=bt[v&255];
-                    if(saturation!=256 || vibrance!=0 || cosine!=256 || sine!=0) {
-                        int grey=(54*r+183*g+19*blue)>>8;
-                        int amount=saturation;
-                        if(vibrance!=0) {
-                            int chroma=Math.max(r,Math.max(g,blue))-Math.min(r,Math.min(g,blue));
-                            amount=Math.max(0,amount+vibrance*(255-chroma)/100);
-                        }
-                        int dr=r-grey,dg=g-grey,db=blue-grey;
-                        if(cosine!=256 || sine!=0) {
-                            // Rotate around the neutral axis, subtracting the change in luminance.
-                            int shift=(54*(blue-g)+183*(r-blue)+19*(g-r))>>8;
-                            dr=(cosine*dr+sine*(blue-g-shift)+128)>>8;
-                            dg=(cosine*dg+sine*(r-blue-shift)+128)>>8;
-                            db=(cosine*db+sine*(g-r-shift)+128)>>8;
-                        }
-                        r=limit(grey+((dr*amount+128)>>8));
-                        g=limit(grey+((dg*amount+128)>>8));
-                        blue=limit(grey+((db*amount+128)>>8));
-                    }
-                    if(cube!=null){
-                        int mapped=cube.map(r,g,blue,lutAmount);
-                        r=mapped>>16;
-                        g=mapped>>8&255;
-                        blue=mapped&255;
-                    }
-                    if(curves!=null){
-                        r=curves.red[r];g=curves.green[g];blue=curves.blue[blue];
-                        if(curves.light!=null){
-                            int l=Curves.luma(r,g,blue);
-                            int offset=curves.light[l]-l;
-                            r=limit(r+offset);g=limit(g+offset);blue=limit(blue+offset);
-                        }
-                    }
-                    if(grade!=null){
-                        int mapped=grade.map(r,g,blue);
-                        r=mapped>>16;g=mapped>>8&255;blue=mapped&255;
-                    }
-                    data[i]=(v&0xff000000)|(r<<16)|(g<<8)|blue;
-                }
+                if(parallel && n*w>=400_000) {
+                    int parts=Math.min(threads,n);
+                    int rowsPer=(n+parts-1)/parts;
+                    java.util.stream.IntStream.range(0,parts).parallel().forEach(part->{
+                        int from=part*rowsPer*w, to=Math.min(n*w,(part+1)*rowsPer*w);
+                        if(from<to) pixels(data,from,to,rt,gt,bt);
+                    });
+                } else pixels(data,0,n*w,rt,gt,bt);
                 b.setPixels(data,0,w,0,y,w,n);
             }
         }
-    }
 
-    // Pixel count is invariant under EXIF rotation, so bounds alone tell us whether export downscaled.
-    private boolean downsized(Uri uri,int width,int height){
-        BitmapFactory.Options bounds=new BitmapFactory.Options();
-        bounds.inJustDecodeBounds=true;
-        try(InputStream in=resolver.openInputStream(uri)){
-            if(in==null)return false;
-            BitmapFactory.decodeStream(in,null,bounds);
-            return bounds.outWidth>0 && bounds.outHeight>0
-                    && (long)bounds.outWidth*bounds.outHeight>(long)width*height;
-        }catch(IOException ignored){return false;}
+        private void pixels(int[] data,int from,int to,int[] rt,int[] gt,int[] bt) {
+            for(int i=from;i<to;i++){
+                int v=data[i],r=rt[v>>16&255],g=gt[v>>8&255],blue=bt[v&255];
+                if(saturation!=256 || vibrance!=0 || cosine!=256 || sine!=0) {
+                    int grey=(54*r+183*g+19*blue)>>8;
+                    int amount=saturation;
+                    if(vibrance!=0) {
+                        int chroma=Math.max(r,Math.max(g,blue))-Math.min(r,Math.min(g,blue));
+                        amount=Math.max(0,amount+vibrance*(255-chroma)/100);
+                    }
+                    int dr=r-grey,dg=g-grey,db=blue-grey;
+                    if(cosine!=256 || sine!=0) {
+                        // Rotate around the neutral axis, subtracting the change in luminance.
+                        int shift=(54*(blue-g)+183*(r-blue)+19*(g-r))>>8;
+                        dr=(cosine*dr+sine*(blue-g-shift)+128)>>8;
+                        dg=(cosine*dg+sine*(r-blue-shift)+128)>>8;
+                        db=(cosine*db+sine*(g-r-shift)+128)>>8;
+                    }
+                    r=limit(grey+((dr*amount+128)>>8));
+                    g=limit(grey+((dg*amount+128)>>8));
+                    blue=limit(grey+((db*amount+128)>>8));
+                }
+                if(cube!=null){
+                    int mapped=cube.map(r,g,blue,lutAmount);
+                    r=mapped>>16;
+                    g=mapped>>8&255;
+                    blue=mapped&255;
+                }
+                if(curves!=null){
+                    r=curves.red[r];g=curves.green[g];blue=curves.blue[blue];
+                    if(curves.light!=null){
+                        int l=Curves.luma(r,g,blue);
+                        int offset=curves.light[l]-l;
+                        r=limit(r+offset);g=limit(g+offset);blue=limit(blue+offset);
+                    }
+                }
+                if(grade!=null){
+                    int mapped=grade.map(r,g,blue);
+                    r=mapped>>16;g=mapped>>8&255;blue=mapped&255;
+                }
+                data[i]=(v&0xff000000)|(r<<16)|(g<<8)|blue;
+            }
+        }
     }
 
     boolean export(Uri uri,Recipe p,Bitmap logo,Uri target) throws IOException {
@@ -229,11 +262,13 @@ final class Imaging {
             maxPixels=Math.min(maxPixels,roomy?30_000_000L:20_000_000L);
             maxPixels=Math.max(maxPixels,1_200_000L);
             int maxEdge=roomy?8192:heap>=256L<<20?5472:4096;
-            source=decode(uri,maxEdge,maxPixels,true);
+            long[] original=new long[2];
+            source=decode(uri,maxEdge,maxPixels,true,original);
             // Anchor and retouch in original coordinates, before rotation, crop or colour grading.
             if(faces!=null)Portrait.apply(source,p,faces,app,()->false);
             int sw=source.getWidth(),sh=source.getHeight();
-            boolean reduced=downsized(uri,sw,sh);
+            // Pixel count is invariant under EXIF rotation, so the decoder's report tells us whether export downscaled.
+            boolean reduced=original[0]>0 && original[1]>0 && original[0]*original[1]>(long)sw*sh;
             if(transform) {
                 Recipe.Frame frame=new Recipe.Frame(p,sw,sh);
                 int w=Math.max(1,Math.round(frame.rect.width())),h=Math.max(1,Math.round(frame.rect.height()));

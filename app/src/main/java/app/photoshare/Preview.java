@@ -109,7 +109,7 @@ final class Preview extends View {
         if(!original && p.mark) {
             c.save();
             c.clipRect(box);
-            mark=p.watermark(c,box,editor.logos.get(p.logo));
+            mark=p.watermark(c,box,editor.logos.get(p.logo),editor.exifLines(p));
             c.restore();
         }
         drawFaces(c,placement,shown,p,original);

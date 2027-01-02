@@ -284,8 +284,11 @@ final class Imaging {
             }
             if(p.colorChanged()) tone(p).apply(out,()->false);
             if(p.mark) {
-                if(!p.logo.isEmpty() && logo==null) throw new IOException("水印图片加载失败");
-                p.watermark(new Canvas(out),new RectF(0,0,out.getWidth(),out.getHeight()),logo);
+                if(!ExifWatermark.is(p.logo)) {
+                    if(!p.logo.isEmpty() && logo==null) throw new IOException("水印图片加载失败");
+                }
+                String[] exifLines=ExifWatermark.is(p.logo)?ExifWatermark.lines(app,uri,p.exif):null;
+                p.watermark(new Canvas(out),new RectF(0,0,out.getWidth(),out.getHeight()),logo,exifLines);
             }
             try(OutputStream stream=resolver.openOutputStream(target,"w")) {
                 if(stream==null || !out.compress(Bitmap.CompressFormat.JPEG,96,stream))

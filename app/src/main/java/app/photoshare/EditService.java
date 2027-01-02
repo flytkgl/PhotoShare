@@ -105,7 +105,7 @@ public final class EditService extends Service {
                 try {
                     if(src==null)throw new IOException("找不到原片或文件已变更");
                     Recipe settings=Recipe.parse(item.recipe());
-                    if(settings.mark && !settings.logo.isEmpty())
+                    if(settings.mark && !settings.logo.isEmpty() && !ExifWatermark.is(settings.logo))
                         logo=watermarks.load(settings.logo);
                     String stem=src.name().replaceFirst("\\.[^.]+$","");
                     if(stem.length()>52)stem=stem.substring(0,52);

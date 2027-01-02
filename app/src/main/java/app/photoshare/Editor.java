@@ -192,7 +192,7 @@ public final class Editor extends Activity {
         Map<String,String> changes=new LinkedHashMap<>();
         try {
             for(Shot shot:session.shots)if(shot.dirty()){
-                if(shot.settings.mark&&!shot.settings.logo.isEmpty()&&logos.get(shot.settings.logo)==null){
+                if(shot.settings.mark&&!shot.settings.logo.isEmpty()&&!ExifWatermark.is(shot.settings.logo)&&logos.get(shot.settings.logo)==null){
                     toast("请先检查水印图片是否已加载");return;
                 }
                 Recipe saved=new Recipe(shot.settings);
@@ -1049,6 +1049,33 @@ public final class Editor extends Activity {
         bar.post(()->bar.scrollTo(Math.max(0,item.getLeft()+item.getWidth()/2-bar.getWidth()/2),0));
     }
     String watermarkName(Recipe p){return watermarkPanel.watermarkName(p);}
+
+    // EXIF capture-parameter text lines, cached per photo and field selection. Returns null
+    // while the background read is in flight; the preview redraws once they are ready.
+    private final Map<String,String[]> exifCache=new HashMap<>();
+    private final Set<String> exifPending=new HashSet<>();
+    String[] exifLines(Recipe p){
+        if(!ExifWatermark.is(p.logo))return null;
+        Shot shot=session.currentShot();
+        if(shot==null || shot.uri==null)return null;
+        String key=shot.uri+"#"+p.exif;
+        String[] lines=exifCache.get(key);
+        if(lines!=null)return lines;
+        Uri uri=shot.uri;
+        if(exifPending.add(key)){
+            int fields=p.exif;
+            small.execute(()->{
+                String[] result=ExifWatermark.lines(this,uri,fields);
+                ui.post(()->{
+                    exifPending.remove(key);
+                    exifCache.put(key,result);
+                    if(!leaving)preview.invalidate();
+                });
+            });
+        }
+        return null;
+    }
+
     String filterName(Recipe p){return filterPanel.filterName(p);}
     void markMoved(){watermarkPanel.markMoved();}
     void ensureFaces(){portraitPanel.ensureFaces();}

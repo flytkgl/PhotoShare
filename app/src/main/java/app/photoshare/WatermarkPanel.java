@@ -16,11 +16,12 @@ final class WatermarkPanel {
     WatermarkPanel(Editor editor){e=editor;}
 
     String watermarkName(Recipe p){
+        if(ExifWatermark.is(p.logo))return "拍摄参数";
         return p.logo.isEmpty()?"未启用":e.watermarks.name(p.logo);
     }
 
     void restoreLogo(Recipe p){
-        if(!p.mark||p.logo.isEmpty()||e.logos.containsKey(p.logo))return;
+        if(!p.mark||p.logo.isEmpty()||ExifWatermark.is(p.logo)||e.logos.containsKey(p.logo))return;
         String key=p.logo;
         e.logos.put(key,null);
         e.small.execute(()->{
@@ -44,6 +45,7 @@ final class WatermarkPanel {
         e.action(add,"导入图片水印",()->e.pick(Editor.LOGO));
         line.addView(add,e.lp(64,-1));e.gap(line,5);
         markCard(line,bar,p,side,null,"无",false);
+        exifCard(line,bar,p,side);
         Map<String,String> entries=new LinkedHashMap<>(e.watermarks.entries());
         if(p.mark && !p.logo.isEmpty() && !entries.containsKey(p.logo))
             entries.put(p.logo,watermarkName(p));
@@ -163,8 +165,55 @@ final class WatermarkPanel {
     private void chooseMark(Recipe p,String key){
         if(p==e.current() && p.mark && p.logo.equals(key))return;
         p.logo=key;p.mark=true;
+        if(ExifWatermark.is(key) && p.exif==0)p.exif=ExifWatermark.DEFAULT;
         restoreLogo(p);
         e.panel();e.changed();
+    }
+
+    /** Capture-parameter card: tap to enable, long-press to pick which EXIF fields to show. */
+    private void exifCard(LinearLayout line,HorizontalScrollView bar,Recipe p,int side){
+        boolean selected=p.mark&&ExifWatermark.is(p.logo);
+        LinearLayout item=e.col();
+        item.setGravity(Gravity.CENTER);
+        TextView tile=new TextView(e);
+        tile.setGravity(Gravity.CENTER);
+        tile.setBackground(e.shape(Editor.LINE,9,0));
+        tile.setForeground(e.shape(0,9,selected?Editor.ACCENT:0));
+        tile.setText("EXIF");
+        tile.setTextSize(11);
+        tile.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        tile.setTextColor(selected?Editor.ACCENT:Editor.SOFT);
+        item.addView(tile,e.lp(56,side));
+        e.space(item,3);
+        TextView caption=e.label("拍摄参数",11,selected?Editor.ACCENT:Editor.SOFT,true);
+        item.addView(caption,e.lp(-1,15));
+        e.action(item,"拍摄参数水印",()->{
+            if(selected)return;
+            chooseMark(p,ExifWatermark.KEY);
+            e.toast("已启用拍摄参数水印，长按卡片可修改字段");
+        });
+        item.setOnLongClickListener(v->{chooseFields(p,selected);return true;});
+        line.addView(item,e.lp(61,-1));e.gap(line,4);
+        if(selected)e.center(bar,item);
+    }
+
+    private void chooseFields(Recipe p,boolean enabled){
+        int[] bits={ExifWatermark.CAMERA,ExifWatermark.LENS,ExifWatermark.FOCAL,
+                ExifWatermark.APERTURE,ExifWatermark.SHUTTER,ExifWatermark.ISO,ExifWatermark.DATE};
+        boolean[] on=new boolean[bits.length];
+        for(int i=0;i<bits.length;i++)on[i]=(p.exif&bits[i])!=0;
+        new AlertDialog.Builder(e).setTitle("拍摄参数水印字段")
+                .setMultiChoiceItems(ExifWatermark.FIELD_NAMES,on,(dialog,i,value)->on[i]=value)
+                .setNegativeButton("取消",null)
+                .setPositiveButton("确定",(dialog,k)->{
+                    int mask=0;
+                    for(int i=0;i<bits.length;i++)if(on[i])mask|=bits[i];
+                    if(mask==0){e.toast("至少保留一个字段");return;}
+                    p.exif=mask;
+                    if(enabled || p.mark&&ExifWatermark.is(p.logo)){
+                        e.panel();e.changed();
+                    } else e.toast("已保存字段选择");
+                }).show();
     }
 
     private void positionCard(LinearLayout line,Recipe p,int side){

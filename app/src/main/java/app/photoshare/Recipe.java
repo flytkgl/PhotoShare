@@ -74,6 +74,8 @@ final class Recipe {
     String logo="";
     boolean mark;
     int size=24, opacity=80;
+    // Field bitmask for the EXIF capture-parameter watermark, ignored while logo is an image key.
+    int exif=ExifWatermark.DEFAULT;
     float wx=1,wy=1;
     // Portrait: skin texture first, then local features and liquify. Index order is shared by UI and presets.
     static final int SMOOTH=0,WHITEN=1,ROSY=2,CLARITY=3,SLIM=4,EYES=5,NOSE=6,BRIGHT=7,TEETH=8,
@@ -178,6 +180,7 @@ final class Recipe {
         mark=other.mark;
         size=other.size;
         opacity=other.opacity;
+        exif=other.exif;
         wx=other.wx;
         wy=other.wy;
     }
@@ -194,7 +197,7 @@ final class Recipe {
     }
     boolean sameWatermark(Recipe other){
         return logo.equals(other.logo) && mark==other.mark &&
-                size==other.size && opacity==other.opacity && wx==other.wx && wy==other.wy;
+                size==other.size && opacity==other.opacity && exif==other.exif && wx==other.wx && wy==other.wy;
     }
     boolean colorChanged() {
         if(filterEdited()) return true;
@@ -210,7 +213,7 @@ final class Recipe {
         return result.put("frame",new org.json.JSONArray(
                 new float[]{turns,ratio,angle,crop.left,crop.top,crop.right,crop.bottom,wx,wy}))
                 .put("logo",logo).put("mark",mark)
-                .put("size",size).put("opacity",opacity).toString();
+                .put("size",size).put("opacity",opacity).put("exif",exif).toString();
     }
     static Recipe parse(String value) throws org.json.JSONException {
         if(value==null)return new Recipe();
@@ -230,6 +233,8 @@ final class Recipe {
         p.logo=json.optString("logo","");
         p.mark=json.optBoolean("mark",false) && !p.logo.isEmpty();
         p.size=json.optInt("size",24);p.opacity=json.optInt("opacity",80);
+        p.exif=json.optInt("exif",ExifWatermark.DEFAULT);
+        if(p.exif==0 || (p.exif&~ExifWatermark.ALL)!=0)p.exif=ExifWatermark.DEFAULT;
         if(p.size<5 || p.size>80 || p.opacity<0 || p.opacity>100)throw new org.json.JSONException("watermark");
         return p;
     }
@@ -334,8 +339,10 @@ final class Recipe {
         crop.set(.5f-halfW,.5f-halfH,.5f+halfW,.5f+halfH);
     }
     // Image watermark only: the mark is a bitmap referenced by key, never text.
-    RectF watermark(Canvas canvas, RectF area, Bitmap image) {
-        if (!mark || logo.isEmpty() || image==null || image.getWidth()<=0 || image.getHeight()<=0) return null;
+    RectF watermark(Canvas canvas, RectF area, Bitmap image, String[] exifLines) {
+        if (!mark || logo.isEmpty()) return null;
+        if (ExifWatermark.is(logo)) return exifText(canvas, area, exifLines);
+        if (image==null || image.getWidth()<=0 || image.getHeight()<=0) return null;
         Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
         float shortSide=Math.min(area.width(),area.height());
         float pad=shortSide*.034f;
@@ -351,5 +358,43 @@ final class Recipe {
         pen.setAlpha(Math.round(opacity*2.55f));
         canvas.drawBitmap(image,null,box,pen);
         return box;
+    }
+
+    /**
+     * Capture-parameter watermark: up to two lines of white text with a thin dark outline,
+     * scaled by the shared size slider and placed by the shared position grid. Lines align
+     * to the chosen side, so right-corner placement stays flush.
+     */
+    private RectF exifText(Canvas canvas, RectF area, String[] lines) {
+        if (lines==null || lines.length==0) return null;
+        float shortSide=Math.min(area.width(),area.height());
+        float pad=shortSide*.034f;
+        Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
+        pen.setTextSize(Math.max(9f,shortSide*.021f*size/24f));
+        float lead=pen.getTextSize()*1.32f, w=0;
+        for(String line:lines) w=Math.max(w,pen.measureText(line));
+        float h=lead*lines.length;
+        float f=Math.min(1,Math.min((area.width()-2*pad)/w,(area.height()-2*pad)/h));
+        if(f<1){
+            pen.setTextSize(pen.getTextSize()*f);
+            lead*=f; w*=f; h*=f;
+        }
+        float left=area.left+pad+wx*(area.width()-2*pad-w);
+        float top=area.top+pad+wy*(area.height()-2*pad-h);
+        pen.setColor(0xffffffff);
+        pen.setAlpha(Math.round(opacity*2.55f));
+        Paint edge=new Paint(pen);
+        edge.setStyle(Paint.Style.STROKE);
+        edge.setStrokeWidth(Math.max(1f,pen.getTextSize()*.09f));
+        edge.setColor(0xff171a1f);
+        float y=top+pen.getTextSize()*.85f;
+        for(String line:lines){
+            float x=wx<.25f?left:wx>.75f?left+w-pen.measureText(line)
+                    :left+(w-pen.measureText(line))/2f;
+            canvas.drawText(line,x,y,edge);
+            canvas.drawText(line,x,y,pen);
+            y+=lead;
+        }
+        return new RectF(left,top,left+w,top+h);
     }
 }

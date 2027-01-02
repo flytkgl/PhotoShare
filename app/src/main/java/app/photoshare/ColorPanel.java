@@ -41,6 +41,7 @@ final class ColorPanel {
     private final View[] wheelDots=new View[Recipe.GRADE_WHEELS];
     private final List<SliderRow> rows=new ArrayList<>();
     private Runnable refreshLabels;
+    private ToneWheel toneWheel;
 
     ColorPanel(Editor editor){e=editor;}
 
@@ -123,6 +124,7 @@ final class ColorPanel {
         group=0;
         rows.clear();
         refreshLabels=null;
+        toneWheel=null;
         toolBar=null;
         e.reelOpen=normalReel;
         e.switchTab(Editor.COLOR);
@@ -139,13 +141,15 @@ final class ColorPanel {
         toolBar=null;
         rows.clear();
         refreshLabels=null;
+        toneWheel=null;
         if(group==HSL){hslPanel(p);return;}
         if(group==GRADE){gradePanel(p);return;}
         LinearLayout pane=pane();
         for(int k:StyleSelection.parameters(group)){
             boolean hue=k==Recipe.HUE, exposure=k==Recipe.EXPOSURE;
             addRow(pane,p,Recipe.ADJUST[k],Recipe.TIPS[k],()->p.tune[k],value->p.tune[k]=value,
-                    hue?-180:-100,hue?180:100,0,exposure?EXPOSURE:hue?DEGREE_SIGNED:SIGNED,false);
+                    hue?-180:-100,hue?180:100,0,exposure?EXPOSURE:hue?DEGREE_SIGNED:SIGNED,false,
+                    group==StyleSelection.COLOR?colorTrack(k):null);
         }
     }
 
@@ -187,10 +191,16 @@ final class ColorPanel {
             e.gap(bands,5);
         }
         pane.addView(bandBar,e.lp(-1,36));
+        int bandHue=BAND_HUES[band];
         for(int c=0;c<HSL_NAMES.length;c++){
             final int comp=c;
+            // The track itself carries the meaning: hue spans the band's ±30° shift, saturation
+            // runs grey to the band colour, luminance runs dark to bright.
+            int[] track=comp==0?gradient(bandHue-30,.72f,.9f,bandHue+30,.72f,.9f)
+                    :comp==1?gradient(bandHue,.15f,.55f,bandHue,.85f,.92f)
+                    :gradient(bandHue,.6f,.2f,bandHue,.35f,1f);
             addRow(pane,p,HSL_NAMES[c],HSL_TIPS[c],()->p.hsl[band*3+comp],n->p.hsl[band*3+comp]=n,
-                    -100,100,0,SIGNED,false);
+                    -100,100,0,SIGNED,false,track);
         }
         refreshLabels=()->{
             for(int i=0;i<Recipe.HSL_BANDS;i++)
@@ -259,20 +269,21 @@ final class ColorPanel {
             }
         });
         area.addView(tone,e.lp(146,146));
+        toneWheel=tone;
         e.gap(area,10);
         LinearLayout sliders=e.col();
         sliders.setGravity(Gravity.CENTER_VERTICAL);
         addRow(sliders,p,GRADE_NAMES[0],GRADE_TIPS[0],()->p.grade[selected*3],n->p.grade[selected*3]=n,
-                0,360,0,DEGREE_PLAIN,true);
+                0,360,0,DEGREE_PLAIN,true,spectrum());
         addRow(sliders,p,GRADE_NAMES[1],GRADE_TIPS[1],()->p.grade[selected*3+1],n->p.grade[selected*3+1]=n,
-                0,100,0,PLAIN,true);
+                0,100,0,PLAIN,true,new int[]{0xff79818b,Color.HSVToColor(new float[]{p.grade[selected*3],.85f,.92f})});
         addRow(sliders,p,GRADE_NAMES[2],GRADE_TIPS[2],()->p.grade[selected*3+2],n->p.grade[selected*3+2]=n,
-                -100,100,0,SIGNED,true);
+                -100,100,0,SIGNED,true,gradient(0,.3f,.14f,0,.08f,1f));
         area.addView(sliders,e.weight(146));
         pane.addView(area,e.lp(-1,150));
 
-        addRow(pane,p,GRADE_NAMES[3],GRADE_TIPS[3],()->p.blend,n->p.blend=n,0,100,50,PLAIN,false);
-        addRow(pane,p,GRADE_NAMES[4],GRADE_TIPS[4],()->p.balance,n->p.balance=n,-100,100,0,SIGNED,false);
+        addRow(pane,p,GRADE_NAMES[3],GRADE_TIPS[3],()->p.blend,n->p.blend=n,0,100,50,PLAIN,false,null);
+        addRow(pane,p,GRADE_NAMES[4],GRADE_TIPS[4],()->p.balance,n->p.balance=n,-100,100,0,SIGNED,false,null);
         refreshLabels=()->{
             for(int i=0;i<Recipe.GRADE_WHEELS;i++){
                 if(wheelLabels[i]!=null)
@@ -302,6 +313,13 @@ final class ColorPanel {
         if(refreshLabels!=null)refreshLabels.run();
     }
 
+    /** A slider changed the recipe: mirror it back onto the grading wheel and chip dots. */
+    private void rowApplied(Recipe p){
+        if(group==GRADE && toneWheel!=null && e.current()==p)
+            toneWheel.setTone(p.grade[wheel*3],p.grade[wheel*3+1]);
+        refresh();
+    }
+
     private static String format(int v,int style){
         switch(style){
             case EXPOSURE:return String.format(Locale.ROOT,"%+.2f",v/100f);
@@ -313,9 +331,43 @@ final class ColorPanel {
     }
 
     private void addRow(LinearLayout parent,Recipe p,String what,String tip,IntSupplier get,IntConsumer set,
-                        int low,int high,int neutral,int style,boolean narrow){
-        SliderRow row=new SliderRow(p,what,tip,get,set,low,high,neutral,style,narrow);
+                        int low,int high,int neutral,int style,boolean narrow,int[] trackColors){
+        SliderRow row=new SliderRow(p,what,tip,get,set,low,high,neutral,style,narrow,trackColors);
         parent.addView(row.line,e.lp(-1,ROW_H));
+    }
+
+    // ---- coloured slider tracks ------------------------------------------------------------
+
+    /** Track colours per colour-group parameter; null keeps the plain accent track. */
+    private static int[] colorTrack(int k){
+        switch(k){
+            case Recipe.TEMPERATURE:return gradient(210,.72f,1f,30,.72f,1f);
+            case Recipe.TINT:return gradient(150,.6f,.9f,320,.62f,1f);
+            case Recipe.VIBRANCE:
+            case Recipe.SATURATION:return new int[]{0xff79818b,Editor.ACCENT};
+            case Recipe.HUE:return spectrum();
+            default:return null;
+        }
+    }
+    private static int[] gradient(float h0,float s0,float v0,float h1,float s1,float v1){
+        return new int[]{Color.HSVToColor(new float[]{(h0%360+360)%360,s0,v0}),
+                Color.HSVToColor(new float[]{(h1%360+360)%360,s1,v1})};
+    }
+    /** Full hue ring; shifted so a centred signed hue slider starts and ends at red. */
+    private static int[] spectrum(){
+        int[] colors=new int[13];
+        for(int i=0;i<colors.length;i++)colors[i]=Color.HSVToColor(new float[]{(i*30f+180f)%360f,1f,.95f});
+        return colors;
+    }
+
+    /** Rounded left-to-right gradient axis rendered behind a transparent-track SeekBar. */
+    private View coloredTrack(int[] colors){
+        GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,colors);
+        d.setCornerRadius(e.dp(5));
+        View v=new View(e);
+        v.setBackground(d);
+        v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return v;
     }
 
     /** One label / slider / value / reset line that always reflects the recipe it edits. */
@@ -330,7 +382,7 @@ final class ColorPanel {
         final Glyph reset;
 
         SliderRow(Recipe p,String what,String tip,IntSupplier get,IntConsumer set,
-                  int low,int high,int neutral,int style,boolean narrow){
+                  int low,int high,int neutral,int style,boolean narrow,int[] trackColors){
             this.owner=p;this.get=get;this.set=set;this.neutral=neutral;this.style=style;
             rows.add(this);
             line=e.row();
@@ -339,17 +391,34 @@ final class ColorPanel {
             name.setTooltipText(tip);
             name.setContentDescription(what);
             bar=new SeekBar(e);
-            bar.setProgressTintList(ColorStateList.valueOf(Editor.ACCENT));
-            bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xff3d434b));
-            bar.setThumbTintList(ColorStateList.valueOf(Editor.ACCENT));
-            bar.setSplitTrack(false);
             bar.setContentDescription(what);
             value=e.label("",narrow?12:13,Editor.ACCENT,true);
             reset=new Glyph(e,5,Editor.DIM);
             int pad=narrow?5:6;
             reset.setPadding(e.dp(pad),e.dp(pad),e.dp(pad),e.dp(pad));
             line.addView(name,e.lp(nameW,ROW_H));
-            line.addView(bar,e.weight(ROW_H));
+            if(trackColors!=null){
+                // The gradient axis is a plain view behind the bar; tinting the SeekBar's own
+                // drawable replaces the track but throws the thumb placement off on this theme.
+                FrameLayout holder=new FrameLayout(e);
+                View axis=coloredTrack(trackColors);
+                FrameLayout.LayoutParams axisLp=new FrameLayout.LayoutParams(-1,e.dp(10));
+                axisLp.gravity=Gravity.CENTER_VERTICAL;
+                axisLp.setMargins(e.dp(10),0,e.dp(10),0);
+                holder.addView(axis,axisLp);
+                bar.setProgressTintList(ColorStateList.valueOf(0x00000000));
+                bar.setProgressBackgroundTintList(ColorStateList.valueOf(0x00000000));
+                bar.setThumbTintList(ColorStateList.valueOf(0xffffffff));
+                bar.setSplitTrack(false);
+                holder.addView(bar,new FrameLayout.LayoutParams(-1,-1));
+                line.addView(holder,e.weight(ROW_H));
+            }else{
+                bar.setProgressTintList(ColorStateList.valueOf(Editor.ACCENT));
+                bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xff3d434b));
+                bar.setThumbTintList(ColorStateList.valueOf(Editor.ACCENT));
+                bar.setSplitTrack(false);
+                line.addView(bar,e.weight(ROW_H));
+            }
             line.addView(value,e.lp(valW,ROW_H));
             e.gap(line,3);
             line.addView(reset,e.lp(resetW,resetW));
@@ -357,6 +426,7 @@ final class ColorPanel {
             e.action(reset,"复位"+what,()->{
                 if(get.getAsInt()==neutral)return;
                 set.accept(neutral);
+                rowApplied(owner);
                 sync();
                 e.rememberDraft();
                 e.renderer.render(false);
@@ -367,6 +437,7 @@ final class ColorPanel {
                 @Override public void onProgressChanged(SeekBar s,int i,boolean user){
                     if(!user || e.current()!=owner)return;
                     set.accept(i);
+                    rowApplied(owner);
                     if(!tracking)e.rememberDraft();
                     sync();
                     if(tracking)e.renderer.render(true);

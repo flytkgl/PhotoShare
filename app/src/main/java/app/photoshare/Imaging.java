@@ -94,7 +94,8 @@ final class Imaging {
         Bitmap sample=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
         Bitmap input=photo;
         try{
-            if(settings.faceEdited()&&!faces.isEmpty()){
+            if(settings.faceEdited()&&(!faces.isEmpty()
+                    ||settings.face[Recipe.WHITEN]>0||settings.face[Recipe.SMOOTH]>0)){
                 input=photo.copy(Bitmap.Config.ARGB_8888,true);
                 Portrait.apply(input,settings,faces,app,()->false);
             }

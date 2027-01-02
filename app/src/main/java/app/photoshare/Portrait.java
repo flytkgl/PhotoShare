@@ -51,10 +51,11 @@ final class Portrait {
 
     static void apply(Bitmap b,Recipe p,List<Faces.Face> faces,Context ctx,BooleanSupplier stop){
         BodySkin.Mask body=null;
-        if(ctx!=null && b!=null && p!=null && !b.isRecycled() && p.faceEdited() && p.face[Recipe.WHITEN]>0){
+        if(ctx!=null && b!=null && p!=null && !b.isRecycled() && p.faceEdited()
+                && (p.face[Recipe.WHITEN]>0 || p.face[Recipe.SMOOTH]>0)){
             try{body=BodySkin.get().mask(ctx,b,stop);}
             catch(IOException|RuntimeException|LinkageError unavailable){
-                // Face whitening still stands if body segmentation is unavailable.
+                // Face whitening and smoothing still stand if body segmentation is unavailable.
             }
         }
         apply(b,p,faces,body,stop);
@@ -68,17 +69,25 @@ final class Portrait {
         int w=b.getWidth(),h=b.getHeight();
         if(w<16 || h<16)return;
         float[] whiteFoot=null;
-        if(amount[Recipe.WHITEN]>0 && body!=null){
-            int bf=bodyGridFactor(w,h);
-            whiteFoot=new float[((w+bf-1)/bf)*((h+bf-1)/bf)];
-        }
+        int bf=bodyGridFactor(w,h);
+        int bgw=(w+bf-1)/bf,bgh=(h+bf-1)/bf;
+        if(amount[Recipe.WHITEN]>0 && body!=null)whiteFoot=new float[bgw*bgh];
+        // Faces turned too far for a reliable mesh (and any face the detector missed) are
+        // covered by the segmentation skin classes. meshCover marks the cells the mesh pass
+        // already owns so the side passes never double-process them.
+        float[] meshCover=body!=null && (amount[Recipe.WHITEN]>0 || amount[Recipe.SMOOTH]>0)
+                ?meshCoverage(faces,w,h,bf,bgw,bgh):null;
         if(faces!=null && (amount[Recipe.WHITEN]>0 || amount[Recipe.SMOOTH]>0 || amount[Recipe.ROSY]>0
                 || amount[Recipe.CLARITY]>0 || amount[Recipe.BLEMISH]>0))
             for(Faces.Face f:faces)skin(b,amount,f,body,whiteFoot,stop);
+        // Side faces (profile or turned past the mesh limit): only the skin sliders reach them.
+        if(amount[Recipe.SMOOTH]>0 && body!=null && meshCover!=null)
+            sideSmooth(b,amount[Recipe.SMOOTH]/100f,body,meshCover,bf,bgw,bgh,stop);
         // Body skin (neck, arms, hands) takes the same whitening so skin tone stays consistent
         // with the face; it runs after the face pass and steps aside where the face pass
-        // actually whitened (see bodyWhiten).
-        if(amount[Recipe.WHITEN]>0 && body!=null)bodyWhiten(b,amount[Recipe.WHITEN]/100f,whiteFoot,body,stop);
+        // actually whitened (see bodyWhiten). Face-skin outside the mesh-covered faces joins it.
+        if(amount[Recipe.WHITEN]>0 && body!=null)
+            bodyWhiten(b,amount[Recipe.WHITEN]/100f,whiteFoot,body,meshCover,bf,bgw,bgh,stop);
         if(faces==null || faces.isEmpty())return;
         Faces.Face target=p.targetFace(faces);
         if(target==null)return;
@@ -658,11 +667,16 @@ final class Portrait {
     // Body skin (neck, arms, hands, legs) gets the same luma lift as the face so touching skin
     // keeps one colour. The selfie-multiclass mask decides where skin is; the face outline is
     // crossfaded out because the face pass already whitens that area.
-    private static void bodyWhiten(Bitmap b,float white,float[] foot,BodySkin.Mask seg,BooleanSupplier stop){
+    private static void bodyWhiten(Bitmap b,float white,float[] foot,BodySkin.Mask seg,float[] meshCover,
+                                   int factor,int gw,int gh,BooleanSupplier stop){
         check(stop);
         int w=b.getWidth(),h=b.getHeight();
-        int factor=bodyGridFactor(w,h);
-        int gw=(w+factor-1)/factor,gh=(h+factor-1)/factor,cells=gw*gh;
+        int cells=gw*gh;
+        // The mesh pass reports the strength it actually applied per cell in foot. Those cells
+        // are left to the face pass; body skin keeps its old handling while face-skin outside
+        // the mesh footprint (side profiles, or faces the landmarker could not fit) joins this
+        // pass instead of being excluded forever. A hand over the chin still stays untouched:
+        // the mesh pass owns the covered cells, not a geometric oval.
         float[] segW=new float[cells],skinW=new float[cells];
         for(int gy=0;gy<gh;gy++){
             float sy=((gy+.5f)*factor)*seg.h/(float)h-.5f;
@@ -671,14 +685,10 @@ final class Portrait {
                 float sx=((gx+.5f)*factor)*seg.w/(float)w-.5f;
                 float body=sampleBilinear(seg.body,seg.w,seg.h,sx,sy);
                 float face=sampleBilinear(seg.face,seg.w,seg.h,sx,sy);
-                segW[base+gx]=body;
-                // Two things must not stack onto the body pass: the face-skin class itself,
-                // and pixels the face pass already whitened (its measured per-cell strength
-                // arrives in foot). A geometric face-oval cover was used before, but the mesh
-                // oval extends past what the face pass actually reaches — wherever a hand
-                // overlaps the oval (fingers in front of the chin) it left a face-shaped
-                // unwhitened hole that read as a dark band across the finger.
-                skinW[base+gx]=body*Math.max(0f,1f-foot[base+gx])*Math.max(0f,1f-face);
+                float cover=meshCover!=null?meshCover[base+gx]:0f;
+                float skin=Math.max(body,face*Math.max(0f,1f-cover));
+                segW[base+gx]=skin;
+                skinW[base+gx]=skin*Math.max(0f,1f-foot[base+gx]);
             }
         }
         // Cell tone, then a skin-weighted blur as the local body-skin brightness reference.
@@ -767,6 +777,157 @@ final class Portrait {
     // Body-whitening grid scale, shared with the face pass so the whitening footprint the
     // face pass reports can be sampled cell-for-cell by bodyWhiten.
     private static int bodyGridFactor(int w,int h){return Math.max(1,Math.round(Math.max(w,h)/360f));}
+
+    // Rectangles the mesh face pass can reach: its masks extend ~30% of the face width past
+    // the outline, ~45% of the face height above it for the forehead and a little below the chin.
+    private static float[] meshCoverage(List<Faces.Face> faces,int w,int h,int factor,int gw,int gh){
+        float[] cover=new float[gw*gh];
+        if(faces!=null)for(Faces.Face f:faces){
+            float fw=f.width()*w,fh=f.height()*h;
+            float left=f.left*w-.36f*fw,right=f.right*w+.36f*fw;
+            float top=f.top*h-.84f*fh,bottom=f.bottom*h+.08f*fh;
+            int gx0=Math.max(0,(int)Math.floor(left/factor)),gx1=Math.min(gw-1,(int)Math.floor(right/factor));
+            int gy0=Math.max(0,(int)Math.floor(top/factor)),gy1=Math.min(gh-1,(int)Math.floor(bottom/factor));
+            for(int gy=gy0;gy<=gy1;gy++)for(int gx=gx0;gx<=gx1;gx++)cover[gy*gw+gx]=1f;
+        }
+        return cover;
+    }
+
+    // ---- side-face skin smoothing -----------------------------------------------------------
+
+    // Gentle masked smoothing for faces without a usable mesh. It reads the segmentation's
+    // face-skin class outside meshCover, ignores tiny stray blobs, and keeps to the local skin
+    // tone with the same luma gate the whitening uses so visible eyes, brows and lips stay sharp.
+    private static void sideSmooth(Bitmap b,float amount,BodySkin.Mask seg,float[] meshCover,
+                                   int factor,int gw,int gh,BooleanSupplier stop){
+        if(amount<=0 || seg==null)return;
+        check(stop);
+        int w=b.getWidth(),h=b.getHeight(),cells=gw*gh;
+        float[] weight=new float[cells];
+        for(int gy=0;gy<gh;gy++){
+            float sy=((gy+.5f)*factor)*seg.h/(float)h-.5f;
+            int base=gy*gw;
+            for(int gx=0;gx<gw;gx++){
+                if(meshCover[base+gx]>=.5f)continue;
+                float sx=((gx+.5f)*factor)*seg.w/(float)w-.5f;
+                float face=sampleBilinear(seg.face,seg.w,seg.h,sx,sy);
+                if(face>.45f)weight[base+gx]=face;
+            }
+        }
+        dropSmallBlobs(weight,gw,gh);
+        boolean any=false;
+        for(float v:weight)if(v>0){any=true;break;}
+        if(!any)return;
+        float[] red=new float[cells],green=new float[cells],blue=new float[cells];
+        int[] count=new int[cells];
+        int stride=Math.max(1,factor/2);
+        int[] row=new int[w];
+        for(int y=0;y<h;y+=stride){
+            if((y&255)==0)check(stop);
+            b.getPixels(row,0,w,0,y,w,1);
+            int base=y/factor*gw;
+            for(int x=0;x<w;x+=stride){
+                int i=base+x/factor;
+                if(weight[i]<=0)continue;
+                int c=row[x];
+                if((c>>>24)==0)continue;
+                red[i]+=c>>16&255;green[i]+=c>>8&255;blue[i]+=c&255;
+                count[i]++;
+            }
+        }
+        for(int i=0;i<cells;i++){
+            if(count[i]==0)continue;
+            float k=1f/count[i];
+            red[i]*=k;green[i]*=k;blue[i]*=k;
+        }
+        float[] blurW=weight.clone(),scratch=new float[cells];
+        boxBlur(blurW,gw,gh,2,scratch);
+        float[] refR=red.clone(),refG=green.clone(),refB=blue.clone();
+        for(float[] channel:new float[][]{refR,refG,refB}){
+            for(int i=0;i<cells;i++)channel[i]*=weight[i];
+            boxBlur(channel,gw,gh,2,scratch);
+            for(int i=0;i<cells;i++){
+                if(blurW[i]>.03f)channel[i]/=blurW[i];
+                else channel[i]=0f;
+            }
+        }
+        float[] refL=new float[cells];
+        for(int i=0;i<cells;i++)if(blurW[i]>.03f)refL[i]=luma(refR[i],refG[i],refB[i]);
+        float[] mask=weight.clone();
+        boxBlur(mask,gw,gh,1,scratch);
+
+        int[] x0=new int[w],x1=new int[w];
+        float[] xw=new float[w];
+        for(int x=0;x<w;x++){
+            float fx=Math.min(gw-1,Math.max(0,(x+.5f)/factor-.5f));
+            x0[x]=(int)fx;
+            x1[x]=Math.min(gw-1,x0[x]+1);
+            xw[x]=fx-x0[x];
+        }
+        int bandH=Math.min(64,h);
+        int[] pixels=new int[w*bandH];
+        for(int y0=0;y0<h;y0+=bandH){
+            check(stop);
+            int rows=Math.min(bandH,h-y0);
+            b.getPixels(pixels,0,w,0,y0,w,rows);
+            for(int yy=0;yy<rows;yy++){
+                float fy=Math.min(gh-1,Math.max(0,(y0+yy+.5f)/factor-.5f));
+                int iy=(int)fy,r0=iy*gw,r1=Math.min(gh-1,iy+1)*gw;
+                float wy=fy-iy,wy1=1f-wy;
+                int offset=yy*w;
+                for(int x=0;x<w;x++){
+                    int a0=x0[x],a1=x1[x];
+                    float ax=xw[x],ax1=1f-ax;
+                    float wa=ax1*wy1,wb=ax*wy1,wc=ax1*wy,wd=ax*wy;
+                    int i00=r0+a0,i01=r0+a1,i10=r1+a0,i11=r1+a1;
+                    float sw=mask[i00]*wa+mask[i01]*wb+mask[i10]*wc+mask[i11]*wd;
+                    if(sw<=.003f)continue;
+                    int c=pixels[offset+x];
+                    if((c>>>24)==0)continue;
+                    float r=c>>16&255,g=c>>8&255,bl=c&255;
+                    float srcLuma=luma(r,g,bl);
+                    float rl=refL[i00]*wa+refL[i01]*wb+refL[i10]*wc+refL[i11]*wd;
+                    if(rl<8f)continue;
+                    float low=clamp01((srcLuma-.55f*rl)/Math.max(6f,.30f*rl));
+                    float high=clamp01((1.55f*rl-srcLuma)/Math.max(6f,.18f*rl));
+                    float k=amount*sw*Math.min(low,high);
+                    if(k<=.002f)continue;
+                    float rr=refR[i00]*wa+refR[i01]*wb+refR[i10]*wc+refR[i11]*wd;
+                    float rg=refG[i00]*wa+refG[i01]*wb+refG[i10]*wc+refG[i11]*wd;
+                    float rb=refB[i00]*wa+refB[i01]*wb+refB[i10]*wc+refB[i11]*wd;
+                    float diff=srcLuma-luma(rr,rg,rb);
+                    float alpha=k*.55f/(1f+diff*diff/500f);
+                    if(diff>0f)alpha*=.4f;
+                    r+=(rr-r)*alpha;g+=(rg-g)*alpha;bl+=(rb-bl)*alpha;
+                    pixels[offset+x]=(c&0xff000000)|(clamp(Math.round(r))<<16)|(clamp(Math.round(g))<<8)|clamp(Math.round(bl));
+                }
+            }
+            b.setPixels(pixels,0,w,0,y0,w,rows);
+        }
+    }
+
+    // Drops skin-class specks too small to be a face, keeping real side faces in group shots.
+    private static void dropSmallBlobs(float[] weight,int gw,int gh){
+        int cells=gw*gh;
+        int min=Math.max(16,Math.round(cells*.0015f));
+        boolean[] seen=new boolean[cells];
+        int[] stack=new int[cells],comp=new int[cells];
+        for(int start=0;start<cells;start++){
+            if(seen[start] || weight[start]<=0)continue;
+            int sp=0,cn=0;
+            stack[sp++]=start;seen[start]=true;
+            while(sp>0){
+                int c=stack[--sp];
+                comp[cn++]=c;
+                int x=c%gw,y=c/gw;
+                if(x>0){int n=c-1;if(!seen[n]&&weight[n]>0){seen[n]=true;stack[sp++]=n;}}
+                if(x+1<gw){int n=c+1;if(!seen[n]&&weight[n]>0){seen[n]=true;stack[sp++]=n;}}
+                if(y>0){int n=c-gw;if(!seen[n]&&weight[n]>0){seen[n]=true;stack[sp++]=n;}}
+                if(y+1<gh){int n=c+gw;if(!seen[n]&&weight[n]>0){seen[n]=true;stack[sp++]=n;}}
+            }
+            if(cn<min)for(int i=0;i<cn;i++)weight[comp[i]]=0f;
+        }
+    }
 
     private static float sampleBilinear(float[] data,int w,int h,float x,float y){
         float fx=Math.min(w-1,Math.max(0,x)),fy=Math.min(h-1,Math.max(0,y));

@@ -54,7 +54,11 @@ final class PortraitPanel {
                 if(e.tab==Editor.PORTRAIT||e.tab==Editor.PRESETS)e.panel();
                 if(e.current().faceEdited()){
                     if(faceError)e.toast("人脸检测失败，请在人像面板重试");
-                    else if(ready.isEmpty()&&e.tab!=Editor.PORTRAIT)e.showNotice("未检测到人脸，已跳过人像调整");
+                    else if(ready.isEmpty()&&e.tab!=Editor.PORTRAIT){
+                        Recipe now=e.current();
+                        if(now.face[Recipe.WHITEN]==0&&now.face[Recipe.SMOOTH]==0)
+                            e.showNotice("未检测到正脸，五官调整已跳过");
+                    }
                     e.refreshHistogram();
                     e.renderer.render(false);
                 }
@@ -134,7 +138,7 @@ final class PortraitPanel {
         tabs.addView(resetButton,e.lp(52,40));
         e.controls.addView(tabs,e.lp(-1,40));
         String status=e.renderer.source==null?e.renderer.message:faceError?"人脸检测失败，点此重试":
-                detectingFaces?"正在检测人脸…":faces.isEmpty()?"未检测到人脸，已跳过人像调整":
+                detectingFaces?"正在检测人脸…":faces.isEmpty()?"未检测到正脸 · 侧脸仍可磨皮、美白":
                 selected<0?"未找到原选人脸，点脸框重新选择":
                 faces.size()==1?"已检测到 1 张脸":faceGroup==0?"肤质调整应用于全部 "+faces.size()+" 张脸":
                 "当前第 "+(selected+1)+" / "+faces.size()+" 张脸 · 点脸框切换";
@@ -145,7 +149,7 @@ final class PortraitPanel {
         LinearLayout sliders=e.col();
         scroll.addView(sliders);
         e.controls.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        for(int slot:GROUP_ITEMS[faceGroup])faceSlider(sliders,p,slot,faceGroup==0?!faces.isEmpty():selected>=0);
+        for(int slot:GROUP_ITEMS[faceGroup])faceSlider(sliders,p,slot,faceGroup==0 || selected>=0);
     }
 
     /** Controls height in dp: tab row, hint line and one row per slider in the current group. */
